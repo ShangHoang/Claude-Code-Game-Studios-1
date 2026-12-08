@@ -75,7 +75,7 @@ func build_turret(i: int, type: String) -> void:
 
 func upgrade(i: int) -> void:
 	var s = slots[i]
-	s.level = mini(s.level + 1, 3)
+	s.level = mini(s.level + 1, T.TURRETS[s.type].cost.size())
 	_make_model(i)
 	if audio:
 		audio.play("build", 2.0, 0.1)
@@ -104,6 +104,10 @@ func _make_model(i: int) -> void:
 	M.part(n, M.cyl(0.55, 0.6, 10), mat_metal, Vector3(0, 0.8, 0))
 	if lv >= 2:
 		M.part(n, M.cyl(1.05, 0.25, 14), mat_red, Vector3(0, 0.5, 0))
+	if lv >= 4:
+		M.part(n, M.cyl(0.62, 0.12, 12), mat_brass, Vector3(0, 1.05, 0))
+	if lv >= 5:
+		M.part(n, M.cyl(1.12, 0.06, 16), mat_glow, Vector3(0, 0.66, 0))  # glowing max-level ring
 	var head := Node3D.new()
 	head.position = Vector3(0, 1.2, 0)
 	n.add_child(head)

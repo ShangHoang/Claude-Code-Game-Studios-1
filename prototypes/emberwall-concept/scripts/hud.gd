@@ -12,6 +12,8 @@ signal sell_pressed(slot: int)
 signal repair_pressed
 signal start_pressed
 signal restart_pressed
+signal armory_buy(id: String)
+signal armory_toggle
 
 class Overlay extends Control:
 	var hud
@@ -48,6 +50,10 @@ var build_title: Label
 var build_slot := -1
 var start_screen_btn: Button
 var restart_btn: Button
+var armory_btn: Button
+var armory_panel: PanelContainer
+var armory_grid: GridContainer
+var armory_money: Label
 
 
 func _ready() -> void:
@@ -60,6 +66,7 @@ func _ready() -> void:
 	add_child(ov)
 	_make_break_panel()
 	_make_build_panel()
+	_make_armory_panel()
 	start_screen_btn = _btn("BẮT ĐẦU ĐÊM", 30)
 	start_screen_btn.pressed.connect(func(): start_pressed.emit())
 	add_child(start_screen_btn)
@@ -111,6 +118,9 @@ func _make_break_panel() -> void:
 	hb.add_theme_constant_override("separation", 12)
 	hb.alignment = BoxContainer.ALIGNMENT_CENTER
 	vb.add_child(hb)
+	armory_btn = _btn("KHO VŨ KHÍ  [B]", 20)
+	armory_btn.pressed.connect(func(): armory_toggle.emit())
+	hb.add_child(armory_btn)
 	repair_btn = _btn("SỬA TƯỜNG", 20)
 	repair_btn.pressed.connect(func(): repair_pressed.emit())
 	hb.add_child(repair_btn)
@@ -125,6 +135,71 @@ func _make_break_panel() -> void:
 	vb.add_child(tip)
 	break_panel.visible = false
 	add_child(break_panel)
+
+
+func _make_armory_panel() -> void:
+	armory_panel = PanelContainer.new()
+	armory_panel.add_theme_stylebox_override("panel", _style(Color(0.05, 0.04, 0.04, 0.95), Color(1.0, 0.7, 0.25)))
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 10)
+	armory_panel.add_child(vb)
+	var title := Label.new()
+	title.text = "KHO VŨ KHÍ — nâng cấp súng của bạn"
+	title.add_theme_font_size_override("font_size", 24)
+	title.add_theme_color_override("font_color", GOLD)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vb.add_child(title)
+	armory_money = Label.new()
+	armory_money.add_theme_font_size_override("font_size", 18)
+	armory_money.add_theme_color_override("font_color", PALE)
+	armory_money.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vb.add_child(armory_money)
+	armory_grid = GridContainer.new()
+	armory_grid.columns = 2
+	armory_grid.add_theme_constant_override("h_separation", 10)
+	armory_grid.add_theme_constant_override("v_separation", 8)
+	vb.add_child(armory_grid)
+	var close := _btn("ĐÓNG  [B]", 18)
+	close.pressed.connect(func(): armory_toggle.emit())
+	vb.add_child(close)
+	armory_panel.visible = false
+	add_child(armory_panel)
+
+
+## Rebuild the armory list. levels: id -> current level.
+func open_armory(levels: Dictionary, money: int) -> void:
+	for c in armory_grid.get_children():
+		c.queue_free()
+	armory_money.text = "Tiền: $%d" % money
+	for id in T.ARMORY_ORDER:
+		var d: Dictionary = T.ARMORY[id]
+		var lv: int = levels.get(id, 0)
+		var mx: int = d.cost.size()
+		var pips := ""
+		for i in mx:
+			pips += "■" if i < lv else "□"
+		var b: Button
+		if lv >= mx:
+			b = _btn("%s   %s\n%s — TỐI ĐA" % [d.name, pips, d.desc], 16)
+			b.disabled = true
+		else:
+			var cost: int = d.cost[lv]
+			b = _btn("%s   %s   $%d\n%s" % [d.name, pips, cost, d.desc], 16)
+			b.disabled = money < cost
+			b.pressed.connect(func(): armory_buy.emit(id))
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.custom_minimum_size = Vector2(430, 0)
+		armory_grid.add_child(b)
+	armory_panel.visible = true
+	close_build()
+	await get_tree().process_frame
+	armory_panel.reset_size()
+	var vs := ov.size
+	armory_panel.position = (vs - armory_panel.size) * 0.5 - Vector2(0, 40)
+
+
+func close_armory() -> void:
+	armory_panel.visible = false
 
 
 func _make_build_panel() -> void:
@@ -158,7 +233,7 @@ func open_build(slot: int, screen_pos: Vector2, s: Dictionary, money: int) -> vo
 	else:
 		var d: Dictionary = T.TURRETS[s.type]
 		title.text = "%s  —  CẤP %d" % [d.name, s.level]
-		if s.level < 3:
+		if s.level < d.cost.size():
 			var cost: int = d.cost[s.level]
 			var b := _btn("NÂNG CẤP lên %d  —  $%d" % [s.level + 1, cost], 16)
 			b.disabled = money < cost
@@ -190,16 +265,17 @@ func close_build() -> void:
 
 func mouse_over_ui() -> bool:
 	var mp := ov.get_local_mouse_position()
-	for c in [build_panel, break_panel, start_screen_btn, restart_btn]:
+	for c in [build_panel, break_panel, start_screen_btn, restart_btn, armory_panel]:
 		if c.visible and Rect2(c.global_position, c.size).has_point(mp):
 			return true
 	return false
 
 
 func set_break(on: bool, time_left: float, repair_cost: int, money: int) -> void:
-	break_panel.visible = on
+	break_panel.visible = on and not armory_panel.visible
 	if not on:
 		close_build()
+		close_armory()
 		return
 	break_label.text = "NGHỈ GIỮA ĐỢT — đợt kế tiếp sau %d giây" % int(ceil(time_left))
 	repair_btn.text = "SỬA TƯỜNG  $%d" % repair_cost if repair_cost > 0 else "TƯỜNG NGUYÊN VẸN"
@@ -359,7 +435,7 @@ func _draw_overlay(c: Control) -> void:
 	if st.overheated:
 		_txt(c, Vector2(bx + 230, by + 20), "QUÁ NHIỆT!", 16, RED)
 	_txt(c, Vector2(bx, by + 46), "LỰU [CHUỘT PHẢI]", 16, DIM)
-	for i in T.GL_MAX:
+	for i in st.get("gl_max", T.GL_MAX):
 		_shell_icon(c, Vector2(bx + 170 + i * 20, by + 26), i < st.grenades)
 	_txt(c, Vector2(bx, by + 76), "HÀO LỬA [SPACE]", 16, DIM)
 	_bar(c, Rect2(bx + 170, by + 64, 120, 10), st.moat_frac, Color(1.0, 0.45, 0.1) if st.moat_frac >= 1.0 else Color(0.5, 0.3, 0.15))
@@ -393,6 +469,35 @@ func _draw_overlay(c: Control) -> void:
 		var mid := (from + to) * 0.5 + Vector2(0, -120)
 		var p := from.lerp(mid, t).lerp(mid.lerp(to, t), t)
 		_coin_icon(c, p, 7)
+	# last zombies of the wave: a marker over each, clamped to the screen edge when off-screen
+	var pulse := 0.6 + 0.4 * sin(Time.get_ticks_msec() / 120.0)
+	for mk in st.get("marks", []):
+		var p: Vector2 = mk[0]
+		if mk[1]:
+			var tip := p + Vector2(0, -6)
+			c.draw_colored_polygon(PackedVector2Array([tip, tip + Vector2(-9, -14), tip + Vector2(9, -14)]), Color(1.0, 0.25, 0.1, pulse))
+			c.draw_arc(p + Vector2(0, 18), 16.0, 0, TAU, 20, Color(1.0, 0.3, 0.1, pulse * 0.8), 2.0)
+		else:
+			var q := Vector2(clampf(p.x, 34, vs.x - 34), clampf(p.y, 130, vs.y - 60))
+			var dirv := (p - q).normalized() if p.distance_to(q) > 1.0 else Vector2.UP
+			var side := dirv.orthogonal()
+			c.draw_colored_polygon(PackedVector2Array([q + dirv * 18, q - dirv * 8 + side * 12, q - dirv * 8 - side * 12]), Color(1.0, 0.25, 0.1, pulse))
+	# zombies attacking the wall off-screen: big arrows on that side with a count
+	var edge: Dictionary = st.get("edge", {})
+	for sd in ["left", "right"]:
+		var n: int = edge.get(sd, 0)
+		if n <= 0:
+			continue
+		var ex := 26.0 if sd == "left" else vs.x - 26.0
+		var ey := vs.y * 0.62
+		var dx := -1.0 if sd == "left" else 1.0
+		var a := Color(1.0, 0.2, 0.08, 0.55 + 0.45 * pulse)
+		c.draw_colored_polygon(PackedVector2Array([Vector2(ex + dx * 6, ey), Vector2(ex - dx * 22, ey - 26), Vector2(ex - dx * 22, ey + 26)]), a)
+		_txt(c, Vector2(ex - dx * 12 - 30, ey + 52), "%d" % n, 24, a, HORIZONTAL_ALIGNMENT_CENTER, 60)
+	# aim-assist lock ring
+	if st.get("lock", Vector2.INF) != Vector2.INF and screen == "play":
+		var lp: Vector2 = st.lock
+		c.draw_arc(lp, 13.0, 0, TAU, 18, Color(1.0, 0.85, 0.3, 0.75), 2.0)
 	# crosshair
 	if screen == "play" and st.aiming:
 		var m := c.get_local_mouse_position()
@@ -421,7 +526,7 @@ func _draw_title(c: Control, vs: Vector2) -> void:
 		"",
 		"Chuột: ngắm      Chuột trái: súng máy hạng nặng      Chuột phải: súng phóng lựu",
 		"Space: đốt hào dầu      Q: pháo kích (khi thanh đầy)      R: sửa khẩn cấp đoạn tường yếu nhất",
-		"Giữa các đợt: click vòng sáng trên tường để xây turret      Esc: tạm dừng",
+		"A/D hoặc đưa chuột ra mép: lia camera      Giữa các đợt: click vòng sáng để xây turret, B: kho vũ khí      Esc: tạm dừng",
 	]
 	var y := vs.y * 0.3 + 120
 	for l in lines:

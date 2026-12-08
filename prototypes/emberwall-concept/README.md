@@ -14,13 +14,13 @@ wants more.
 Everything is procedural (meshes, shaders, synthesized sound); there are no asset files.
 
 ### Controls
-Mouse aim · LMB heavy machine gun (overheats) · RMB grenade launcher · Space napalm moat ·
-Q artillery (when the meter is full) · R emergency repair of the weakest segment ·
+Mouse aim · A/D or cursor at screen edge: slide the view · LMB heavy machine gun (overheats) · RMB grenade launcher · Space napalm moat ·
+Q artillery (when the meter is full) · R emergency repair of the weakest segment · B armory (between waves) ·
 between waves: click a glowing ring on the wall to build/upgrade turrets · Esc pause.
 
 ### Test hooks (after `--` on the command line)
 `--wave=N --turrets --up --autofire --fast --cam=x,y,z,lx,ly,lz --shots=dir
---shot_times=a,b --quit_at=T --openbuild --dawn=T`
+--shot_times=a,b --quit_at=T --openbuild --armory --pan=X --dawn=T`
 
 ## Status
 In progress — built and checked on a software renderer only (lavapipe, ~1–2 fps). Not yet
@@ -36,6 +36,13 @@ played in real time; audio not yet heard.
   raised, and an x-ray silhouette pass shows zombies hidden behind the wall near its foot.
   Test bot with ±14 px cursor slop: 155/155 locked shots hit.
 - Aim assist makes early waves much easier; rebalance when the upgrade tree lands.
+- Playtest 2 (user): "more fun now". Problems: zombies at the far ends of the wall were off
+  screen, money piled up with nothing to buy (turrets maxed by night 4), only 4 slots visible,
+  player gun not upgradeable, view jerked when aim assist snapped. Fixed: view slides along
+  the wall (cursor at screen edge or A/D), no longer follows the aim point; red arrows with a
+  count for wall attackers off screen; the last 10 zombies of a wave get markers and
+  see-through silhouettes; 10 turret pads; turrets go to level 5; Armory (B) with 8 player
+  upgrades (MG damage/rate/cooling/pierce, grenade ammo/damage, napalm, artillery).
 - Open: real-time feel, audio mix, difficulty curve waves 6–10.
 
 Evidence screenshots: `production/qa/evidence/emberwall/`.

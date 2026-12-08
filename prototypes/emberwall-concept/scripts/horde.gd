@@ -120,12 +120,13 @@ void fragment() {
 const XRAY_FRAGMENT := """
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
 uniform vec3 xray_color : source_color = vec3(1.0, 0.25, 0.08);
+uniform float xray_all = 0.0;
 void fragment() {
 	float scene = textureLod(depth_tex, SCREEN_UV, 0.0).r;
 	vec4 sv = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, scene, 1.0);
 	float scene_lin = -sv.z / sv.w;
 	float me_lin = -VERTEX.z;
-	if (me_lin < scene_lin + 1.2 || v_wz < -9.0) { discard; }
+	if (me_lin < scene_lin + 1.2 || (v_wz < -9.0 && xray_all < 0.5)) { discard; }
 	float rim = 1.0 - abs(dot(normalize(NORMAL), normalize(-VERTEX)));
 	float eye = (v_flag > 0.5 && v_flag < 1.5) ? 1.0 : 0.0;
 	ALBEDO = xray_color * (0.6 + rim * 1.4) + vec3(1.0, 0.85, 0.4) * eye * 2.0;
@@ -138,6 +139,12 @@ const HIT_PAD := 0.3  # extra hit radius (m) so shots that look like hits are hi
 
 
 ## The living zombie whose body is nearest the cursor on screen, within max_px; INF if none.
+## Show every hidden zombie as a silhouette (used for the last few of a wave).
+func set_xray_all(on: bool) -> void:
+	for m in xmats:
+		m.set_shader_parameter("xray_all", 1.0 if on else 0.0)
+
+
 func pick_on_screen(cam: Camera3D, mp: Vector2, max_px: float) -> Vector3:
 	var best := Vector3.INF
 	var best_d := max_px * max_px
@@ -193,6 +200,7 @@ var corpse_idx := [0, 0]
 var corpse_mat: Array = []
 var xmats: Array = []
 var last_hit_count := 0
+var moat_mult := 1.0
 var now := 0.0
 var rng := RandomNumberGenerator.new()
 var grid := {}
@@ -391,7 +399,7 @@ func _step(o: Z, dt: float, wall_dmg: Array) -> void:
 			fx.spawn("smoke", o.pos + Vector3(0, 1.8 * o.scale, 0), Vector3(0, 2.0, 0), 0.5, 2.2, 2.0, -0.3)
 	if moat_on and o.pos.z > T.MOAT_Z0 and o.pos.z < T.MOAT_Z1 and o.state != ST_THROUGH:
 		o.burn = T.BURN_TIME
-		_damage(o, T.MOAT_DPS * dt, "fire", o.pos)
+		_damage(o, T.MOAT_DPS * moat_mult * dt, "fire", o.pos)
 		if not o.alive:
 			return
 	var front: float = T.WALL_FRONT_Z - o.depth - (o.radius - 0.4)

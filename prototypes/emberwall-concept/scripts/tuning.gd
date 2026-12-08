@@ -75,19 +75,43 @@ const COLOSSUS_BOULDER_WALL_DAMAGE := 320.0
 const TURRETS := {
 	"gatling": {
 		"name": "GATLING", "desc": "Xả đạn liên tục, tầm xa",
-		"cost": [150, 200, 300], "range": [46.0, 52.0, 58.0], "rps": [8.0, 12.0, 18.0], "damage": [16.0, 18.0, 21.0], "pierce": [1, 1, 2],
+		"cost": [150, 200, 300, 450, 650], "range": [46.0, 52.0, 58.0, 62.0, 66.0], "rps": [8.0, 12.0, 18.0, 24.0, 30.0],
+		"damage": [16.0, 18.0, 21.0, 25.0, 30.0], "pierce": [1, 1, 2, 2, 3],
 	},
 	"flamer": {
 		"name": "PHUN LỬA", "desc": "Thiêu đám đông chân tường, lửa lan",
-		"cost": [200, 260, 360], "range": [17.0, 21.0, 25.0], "dps": [40.0, 60.0, 90.0], "cone_deg": [16.0, 19.0, 22.0],
+		"cost": [200, 260, 360, 520, 750], "range": [17.0, 21.0, 25.0, 28.0, 31.0], "dps": [40.0, 60.0, 90.0, 130.0, 180.0],
+		"cone_deg": [16.0, 19.0, 22.0, 25.0, 28.0],
 	},
 	"mortar": {
 		"name": "CỐI", "desc": "Nã đạn nổ vào chỗ đông nhất",
-		"cost": [250, 320, 420], "range": [70.0, 85.0, 100.0], "reload": [3.2, 2.5, 2.0], "damage": [150.0, 200.0, 250.0], "radius": [4.0, 4.6, 5.2], "shells": [1, 1, 2],
+		"cost": [250, 320, 420, 600, 850], "range": [70.0, 85.0, 100.0, 110.0, 120.0], "reload": [3.2, 2.5, 2.0, 1.6, 1.3],
+		"damage": [150.0, 200.0, 250.0, 320.0, 400.0], "radius": [4.0, 4.6, 5.2, 5.8, 6.4], "shells": [1, 1, 2, 2, 3],
 	},
 }
-const TURRET_SLOTS_X := [-44.0, -30.0, -16.0, 16.0, 30.0, 44.0]
+# 10 build pads along the wall (the centre tower holds the player's gun)
+const TURRET_SLOTS_X := [-50.0, -41.0, -32.0, -23.0, -14.0, 14.0, 23.0, 32.0, 41.0, 50.0]
 const SELL_BACK := 0.7
+
+# --- Armory: upgrades for the player's own weapons, bought between waves ---
+# per: bonus per level (meaning depends on the id, see main.gd up_*), cost per level
+const ARMORY_ORDER := ["mg_dmg", "mg_rate", "mg_cool", "mg_pierce", "gl_ammo", "gl_dmg", "moat", "art"]
+const ARMORY := {
+	"mg_dmg":    {"name": "Đạn xuyên giáp",  "desc": "Súng máy +20% sát thương",            "per": 0.20, "cost": [120, 200, 320, 480, 700]},
+	"mg_rate":   {"name": "Cơ cấu bắn nhanh", "desc": "Súng máy +12% tốc độ bắn",            "per": 0.12, "cost": [150, 240, 380, 560, 800]},
+	"mg_cool":   {"name": "Nòng tản nhiệt",   "desc": "Súng máy nóng chậm hơn 15%",          "per": 0.15, "cost": [100, 170, 270, 400, 580]},
+	"mg_pierce": {"name": "Đạn xuyên thấu",   "desc": "Mỗi viên xuyên thêm 1 con",           "per": 1.0,  "cost": [250, 500, 900]},
+	"gl_ammo":   {"name": "Băng lựu đạn",     "desc": "+1 lựu tối đa, nạp nhanh hơn 10%",    "per": 1.0,  "cost": [150, 260, 420, 650]},
+	"gl_dmg":    {"name": "Thuốc nổ mạnh",    "desc": "Lựu +20% sát thương, +8% bán kính",   "per": 0.20, "cost": [140, 230, 360, 540, 780]},
+	"moat":      {"name": "Dầu napalm",       "desc": "Hào lửa +25% sát thương, hồi -10%",   "per": 0.25, "cost": [180, 300, 480, 720]},
+	"art":       {"name": "Pháo binh",        "desc": "Pháo kích +4 quả, nạp nhanh hơn 10%", "per": 4.0,  "cost": [200, 340, 540, 800]},
+}
+
+# --- Camera & readability ---
+const CAM_PAN_MAX := 34.0       # how far (m) the view can slide left/right along the wall
+const CAM_PAN_SPEED := 45.0     # m/s when the cursor is at the screen edge or A/D is held
+const CAM_EDGE_FRAC := 0.07     # cursor this close to the left/right edge pans the view
+const HIGHLIGHT_LAST := 10      # when this few zombies are left in a wave, mark every one
 
 # --- Waves ---
 # Each group: type, count, rate (spawns per second), delay (s after wave start), focus (x to crowd around, or null), spread (m)

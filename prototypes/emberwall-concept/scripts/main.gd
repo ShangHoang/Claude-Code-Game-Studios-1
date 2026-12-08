@@ -45,6 +45,9 @@ var heat := 0.0
 var overheated := 0.0
 var fire_acc := 0.0
 var grenades := T.GL_MAX
+var up := {}           # armory id -> level
+var cam_pan := 0.0     # sideways slide of the view along the wall
+var cam_pan_v := 0.0
 var gl_regen := 0.0
 var moat_cd := 0.0
 var moat_t := 0.0
@@ -130,6 +133,8 @@ func _ready() -> void:
 	hud.build_pressed.connect(_on_build)
 	hud.upgrade_pressed.connect(_on_upgrade)
 	hud.sell_pressed.connect(_on_sell)
+	hud.armory_buy.connect(_on_armory_buy)
+	hud.armory_toggle.connect(_toggle_armory)
 	turrets.show_markers(false)
 	# title ambience: a loose crowd shambling out of the smoke
 	for i in 70:
@@ -138,8 +143,8 @@ func _ready() -> void:
 		var w := int(args["wave"])
 		money = 3000
 		if args.has("turrets"):
-			var types := ["gatling", "flamer", "mortar", "mortar", "flamer", "gatling"]
-			for i in 6:
+			var types := ["gatling", "mortar", "flamer", "gatling", "flamer", "flamer", "gatling", "flamer", "mortar", "gatling"]
+			for i in types.size():
 				turrets.build_turret(i, types[i])
 				turrets.slots[i].invested = 150
 				if args.has("up"):
@@ -304,7 +309,7 @@ func _end_wave() -> void:
 	money += bonus
 	hud.banner("ĐÃ GIỮ ĐƯỢC ĐỢT %d" % wave, "+$%d tiền thưởng  ·  xây turret, sửa tường" % bonus, Color(0.6, 1.0, 0.5), 3.5)
 	turrets.show_markers(true)
-	grenades = T.GL_MAX
+	grenades = gl_max()
 
 
 func _win() -> void:
@@ -346,6 +351,8 @@ func _unhandled_input(e: InputEvent) -> void:
 				_call_artillery()
 			KEY_R:
 				_emergency_repair()
+			KEY_B:
+				_toggle_armory()
 	if paused:
 		return
 	if e is InputEventMouseButton and e.pressed:
@@ -407,10 +414,42 @@ func _push_hud() -> void:
 		"wave": maxi(wave, 1), "wave_name": w.name, "wave_total": wave_total, "wave_left": wave_total - wave_spawned + horde.alive_count() if state == "wave" else 0,
 		"alive": horde.alive_count(), "money": money, "kills": kills, "lives": lives,
 		"heat": heat, "overheated": overheated > 0.0, "grenades": grenades,
-		"moat_frac": 1.0 - moat_cd / T.MOAT_COOLDOWN, "art_frac": float(art_meter) / T.STREAK_FOR_ARTILLERY,
+		"moat_frac": 1.0 - moat_cd / moat_cooldown(), "art_frac": float(art_meter) / art_need(), "gl_max": gl_max(),
 		"wall": wf, "pile": horde.seg_pile, "boss_frac": (horde.boss.hp / horde.boss.max_hp) if horde.boss else -1.0,
 		"aiming": state == "wave" or state == "break", "lives_flash": lives_flash, "paused": paused,
 	}
+	_screen_marks()
+
+
+## Markers for the HUD: the last few zombies of a wave, zombies at the wall that are off-screen,
+## and the aim-assist lock.
+func _screen_marks() -> void:
+	var vsz := get_viewport().get_visible_rect().size
+	var marks := []
+	var edge := {"left": 0, "right": 0}
+	var alive: int = horde.alive_count()
+	var last_few: bool = state == "wave" and wave_spawned >= wave_total and alive > 0 and alive <= T.HIGHLIGHT_LAST
+	horde.set_xray_all(last_few)
+	if state == "wave":
+		for o in horde.zs:
+			if not o.alive:
+				continue
+			var c: Vector3 = o.pos + Vector3(0, 2.1 * o.scale, 0)
+			var behind := cam.is_position_behind(c)
+			var sp := cam.unproject_position(c)
+			if behind:
+				sp = Vector2(vsz.x * 0.5 + signf(o.pos.x - cam.global_position.x) * vsz.x, vsz.y)
+			var on := not behind and sp.x >= 0.0 and sp.x <= vsz.x and sp.y >= 0.0 and sp.y <= vsz.y
+			if last_few:
+				marks.append([sp, on])
+			elif not on and o.pos.z > -12.0:
+				if sp.x < vsz.x * 0.5:
+					edge.left += 1
+				else:
+					edge.right += 1
+	hud.st["marks"] = marks
+	hud.st["edge"] = edge
+	hud.st["lock"] = cam.unproject_position(aim) if aim_locked and state == "wave" else Vector2.INF
 
 
 func _update_waves(dt: float) -> void:
@@ -500,7 +539,7 @@ func _update_gun(dt: float) -> void:
 	gun_yaw_node.rotation.y = lerp_angle(gun_yaw_node.rotation.y, atan2(-to.x, -to.z), minf(dt * 18.0, 1.0))
 	var pitch := atan2(to.y, Vector2(to.x, to.z).length())
 	gun_pitch_node.rotation.x = lerp_angle(gun_pitch_node.rotation.x, pitch, minf(dt * 18.0, 1.0))
-	heat = maxf(heat - T.MG_COOL_PER_SEC * dt * (0.5 if overheated > 0.0 else 1.0), 0.0)
+	heat = maxf(heat - T.MG_COOL_PER_SEC * (1.0 + T.ARMORY.mg_cool.per * uplv("mg_cool")) * dt * (0.5 if overheated > 0.0 else 1.0), 0.0)
 	if overheated > 0.0:
 		overheated -= dt
 		if rng.randf() < dt * 10.0:
@@ -511,7 +550,7 @@ func _update_gun(dt: float) -> void:
 	if state != "wave" and state != "break":
 		firing = false
 	if firing and overheated <= 0.0:
-		fire_acc += dt * T.MG_RPS
+		fire_acc += dt * T.MG_RPS * (1.0 + T.ARMORY.mg_rate.per * uplv("mg_rate"))
 		while fire_acc >= 1.0:
 			fire_acc -= 1.0
 			_mg_shot()
@@ -535,7 +574,7 @@ func _mg_shot() -> void:
 	var far := m + dir * 220.0
 	if dir.y < -0.001:
 		far = m + dir * minf(-m.y / dir.y, 220.0)
-	var end: Vector3 = horde.hit_ray(m, far, T.MG_DAMAGE, T.MG_PIERCE)
+	var end: Vector3 = horde.hit_ray(m, far, mg_damage(), T.MG_PIERCE + uplv("mg_pierce"))
 	fx.tracer(m, end, 0.22, 210.0, 12.0)
 	fx.muzzle(m, dir, 1.0)
 	if not aim_locked:
@@ -547,12 +586,12 @@ func _mg_shot() -> void:
 		shots_hit += 1
 	if end.is_equal_approx(far):
 		fx.dirt_hit(far)
-		var blown: Array = world.damage_props(far, T.MG_DAMAGE)
+		var blown: Array = world.damage_props(far, mg_damage())
 		for p in blown:
 			_prop_explode(p)
 	fx.spawn("brass", m - dir * 2.2 + Vector3(0.2, 0, 0), Vector3(rng.randf_range(2, 4), rng.randf_range(2, 4), rng.randf_range(0, 2)), 0.1, 0.1, 1.0, 14.0)
 	gun_light.light_energy = 6.0
-	heat = minf(heat + T.MG_HEAT_PER_SHOT, 1.0)
+	heat = minf(heat + T.MG_HEAT_PER_SHOT * (1.0 - T.ARMORY.mg_cool.per * uplv("mg_cool")), 1.0)
 	cam_kick = minf(cam_kick + 0.05, 0.4)
 	fx.shake = minf(fx.shake + 0.02, 0.5)
 	audio.play("mg", -6.0, 0.08)
@@ -568,7 +607,7 @@ func _fire_grenade() -> void:
 	var dist := m.distance_to(tgt)
 	var tt := clampf(dist / T.GL_SPEED, 0.45, 2.2)
 	var vel := (tgt - m) / tt + Vector3(0, 0.5 * 9.8 * tt, 0)
-	_launch(m, vel, T.GL_DAMAGE, T.GL_RADIUS, "grenade")
+	_launch(m, vel, T.GL_DAMAGE * (1.0 + T.ARMORY.gl_dmg.per * uplv("gl_dmg")), T.GL_RADIUS * (1.0 + 0.08 * uplv("gl_dmg")), "grenade")
 	fx.muzzle(m, vel.normalized(), 1.5)
 	audio.play("launch", -2.0, 0.1)
 	cam_kick += 0.25
@@ -645,7 +684,7 @@ func _multi_kill(k: int) -> void:
 func _fire_moat() -> void:
 	if moat_cd > 0.0 or (state != "wave" and state != "break"):
 		return
-	moat_cd = T.MOAT_COOLDOWN
+	moat_cd = moat_cooldown()
 	moat_t = T.MOAT_DURATION
 	audio.play("ignite", 2.0)
 	audio.play("explosion", -4.0)
@@ -655,17 +694,18 @@ func _fire_moat() -> void:
 
 
 func _call_artillery() -> void:
-	if art_meter < T.STREAK_FOR_ARTILLERY or (state != "wave"):
+	if art_meter < art_need() or (state != "wave"):
 		return
 	art_meter = 0
 	hud.popup("PHÁO KÍCH ĐANG TỚI!", Color(1.0, 0.3, 0.15), 46)
 	var center := aim
 	var dir := Vector3(1, 0, 0).rotated(Vector3.UP, rng.randf_range(-0.3, 0.3))
-	for i in T.ART_SHELLS:
-		var f := float(i) / float(T.ART_SHELLS - 1) - 0.5
+	var shells := art_shells()
+	for i in shells:
+		var f := float(i) / float(shells - 1) - 0.5
 		var p := center + dir * f * 50.0 + Vector3(rng.randf_range(-4, 4), 0, rng.randf_range(-6, 6))
 		p.z = minf(p.z, -6.0)
-		art_queue.append({"t": 1.2 + float(i) / T.ART_SHELLS * T.ART_DURATION + rng.randf_range(0, 0.15), "pos": p, "whistled": false})
+		art_queue.append({"t": 1.2 + float(i) / shells * T.ART_DURATION + rng.randf_range(0, 0.15), "pos": p, "whistled": false})
 	audio.play("whistle", -2.0)
 
 
@@ -690,10 +730,10 @@ func _emergency_repair() -> void:
 
 func _update_abilities(dt: float) -> void:
 	if state == "wave" or state == "break":
-		grenades = mini(grenades, T.GL_MAX)
-		if grenades < T.GL_MAX:
+		grenades = mini(grenades, gl_max())
+		if grenades < gl_max():
 			gl_regen += dt
-			if gl_regen >= T.GL_REGEN:
+			if gl_regen >= T.GL_REGEN * (1.0 - 0.1 * uplv("gl_ammo")):
 				gl_regen = 0.0
 				grenades += 1
 	moat_cd = maxf(moat_cd - dt, 0.0)
@@ -721,9 +761,9 @@ func _on_killed(kind: String, pos: Vector3, cause: String) -> void:
 	money += int(d.money)
 	kills += 1
 	if state == "wave":
-		var was_full := art_meter >= T.STREAK_FOR_ARTILLERY
-		art_meter = mini(art_meter + (5 if kind == "brute" else 1), T.STREAK_FOR_ARTILLERY)
-		if not was_full and art_meter >= T.STREAK_FOR_ARTILLERY:
+		var was_full := art_meter >= art_need()
+		art_meter = mini(art_meter + (5 if kind == "brute" else 1), art_need())
+		if not was_full and art_meter >= art_need():
 			hud.popup("PHÁO KÍCH SẴN SÀNG — NHẤN Q", Color(1.0, 0.35, 0.2), 30)
 	if rng.randf() < 0.5 or kind != "walker":
 		var sp := cam.unproject_position(pos + Vector3(0, 1.5, 0))
@@ -806,6 +846,57 @@ func _on_sell(slot: int) -> void:
 	hud.close_build()
 
 
+# ------------------------------------------------------------------ armory
+
+func uplv(id: String) -> int:
+	return up.get(id, 0)
+
+
+func mg_damage() -> float:
+	return T.MG_DAMAGE * (1.0 + T.ARMORY.mg_dmg.per * uplv("mg_dmg"))
+
+
+func gl_max() -> int:
+	return T.GL_MAX + uplv("gl_ammo")
+
+
+func moat_cooldown() -> float:
+	return T.MOAT_COOLDOWN * (1.0 - 0.1 * uplv("moat"))
+
+
+func art_need() -> int:
+	return int(T.STREAK_FOR_ARTILLERY * (1.0 - 0.1 * uplv("art")))
+
+
+func art_shells() -> int:
+	return T.ART_SHELLS + int(T.ARMORY.art.per) * uplv("art")
+
+
+func _toggle_armory() -> void:
+	if state != "break":
+		return
+	if hud.armory_panel.visible:
+		hud.close_armory()
+	else:
+		hud.open_armory(up, money)
+
+
+func _on_armory_buy(id: String) -> void:
+	var d: Dictionary = T.ARMORY[id]
+	var lv := uplv(id)
+	if lv >= d.cost.size() or money < d.cost[lv]:
+		return
+	money -= d.cost[lv]
+	up[id] = lv + 1
+	if id == "moat":
+		horde.moat_mult = 1.0 + d.per * up[id]
+	if id == "gl_ammo":
+		grenades = gl_max()
+	audio.play("build", 2.0, 0.1)
+	audio.play("coin", -4.0, 0.1)
+	hud.open_armory(up, money)
+
+
 func _slot_under_mouse() -> int:
 	var mp := get_viewport().get_mouse_position()
 	var best := -1
@@ -838,9 +929,27 @@ func _update_camera(dt: float) -> void:
 		var a := sin(Time.get_ticks_msec() / 6000.0) * 0.12
 		t = Transform3D(Basis(), Vector3(sin(a) * 6.0, 21.0, 14.0)).looking_at(Vector3(sin(a) * 20.0, 2.0, -45), Vector3.UP)
 	else:
-		# lean the view a little toward where the gun points
-		var lx := clampf(aim.x * 0.12, -6.0, 6.0)
-		t = Transform3D(Basis(), cam_base.origin + Vector3(lx * 0.4, 0, 0)).looking_at(Vector3(lx, 0.0, -25), Vector3.UP)
+		# slide along the wall: cursor at the left/right edge, or A/D / arrow keys.
+		# Driven by input only (never by the aim point), so aim-assist snaps can't jerk the view.
+		var want := 0.0
+		if state == "wave" or state == "break":
+			var mp := get_viewport().get_mouse_position()
+			var w := get_viewport().get_visible_rect().size.x
+			var edge := w * T.CAM_EDGE_FRAC
+			if not hud.mouse_over_ui() and not autofire:
+				if mp.x < edge:
+					want = -(1.0 - mp.x / edge)
+				elif mp.x > w - edge:
+					want = (mp.x - (w - edge)) / edge
+			if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+				want = -1.0
+			elif Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+				want = 1.0
+		cam_pan_v = lerpf(cam_pan_v, want * T.CAM_PAN_SPEED, minf(dt * 8.0, 1.0))
+		cam_pan = clampf(cam_pan + cam_pan_v * dt, -T.CAM_PAN_MAX, T.CAM_PAN_MAX)
+		if args.has("pan"):
+			cam_pan = float(args["pan"])
+		t = Transform3D(Basis(), cam_base.origin + Vector3(cam_pan, 0, 0)).looking_at(Vector3(cam_pan * 1.12, 0.0, -25), Vector3.UP)
 	if args.has("cam"):
 		var c: PackedStringArray = String(args["cam"]).split(",")
 		t = Transform3D(Basis(), Vector3(float(c[0]), float(c[1]), float(c[2]))).looking_at(Vector3(float(c[3]), float(c[4]), float(c[5])), Vector3.UP)
@@ -862,6 +971,9 @@ func _test_hooks(dt: float) -> void:
 		horde.clear_all()
 		wave = T.WAVES.size()
 		_win()
+	if args.has("armory") and state == "break" and not hud.armory_panel.visible:
+		up = {"mg_dmg": 2, "mg_rate": 1, "gl_ammo": 4, "art": 1}
+		hud.open_armory(up, money)
 	if args.has("openbuild") and state == "break" and not hud.build_panel.visible:
 		hud.open_build(2, cam.unproject_position(turrets.slots[2].root.global_position), turrets.slots[2], money)
 	if autofire and state == "wave":
@@ -869,7 +981,7 @@ func _test_hooks(dt: float) -> void:
 			_fire_grenade()
 		if moat_cd <= 0.0 and horde.alive_count() > 60:
 			_fire_moat()
-		if art_meter >= T.STREAK_FOR_ARTILLERY:
+		if art_meter >= art_need():
 			_call_artillery()
 		if lives < 6:
 			lives = 6
