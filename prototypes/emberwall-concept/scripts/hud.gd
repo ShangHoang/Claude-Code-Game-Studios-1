@@ -1,0 +1,443 @@
+# PROTOTYPE - NOT FOR PRODUCTION
+# Question: Is shooting a sea of zombies from the wall, with turrets and real destruction, satisfying for 10 waves?
+# Date: 2026-12-08
+extends CanvasLayer
+## HUD drawn by hand on one overlay Control, plus real Buttons for the build menu and screens.
+
+const T := preload("res://scripts/tuning.gd")
+
+signal build_pressed(slot: int, type: String)
+signal upgrade_pressed(slot: int)
+signal sell_pressed(slot: int)
+signal repair_pressed
+signal start_pressed
+signal restart_pressed
+
+class Overlay extends Control:
+	var hud
+	func _draw() -> void:
+		hud._draw_overlay(self)
+
+const GOLD := Color(1.0, 0.78, 0.25)
+const RED := Color(0.95, 0.22, 0.12)
+const PALE := Color(0.95, 0.92, 0.85)
+const DIM := Color(0.6, 0.58, 0.55)
+
+var ov: Overlay
+var font: Font
+var st := {}           # latest state from main
+var banner_text := ""
+var banner_sub := ""
+var banner_col := Color.WHITE
+var banner_t := 0.0
+var banner_dur := 1.0
+var popups: Array = [] # {text, t, col, size}
+var coins: Array = []  # {p, t, from}
+var money_bump := 0.0
+var screen := "title"  # title, play, end
+var end_won := false
+var end_stats := ""
+
+var break_panel: PanelContainer
+var break_label: Label
+var repair_btn: Button
+var start_btn: Button
+var build_panel: PanelContainer
+var build_box: VBoxContainer
+var build_title: Label
+var build_slot := -1
+var start_screen_btn: Button
+var restart_btn: Button
+
+
+func _ready() -> void:
+	layer = 5
+	font = ThemeDB.fallback_font
+	ov = Overlay.new()
+	ov.hud = self
+	ov.set_anchors_preset(Control.PRESET_FULL_RECT)
+	ov.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(ov)
+	_make_break_panel()
+	_make_build_panel()
+	start_screen_btn = _btn("BẮT ĐẦU ĐÊM", 30)
+	start_screen_btn.pressed.connect(func(): start_pressed.emit())
+	add_child(start_screen_btn)
+	restart_btn = _btn("CHƠI LẠI ĐÊM NAY", 26)
+	restart_btn.pressed.connect(func(): restart_pressed.emit())
+	restart_btn.visible = false
+	add_child(restart_btn)
+
+
+func _style(col: Color, border: Color) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = col
+	sb.border_color = border
+	sb.set_border_width_all(2)
+	sb.set_corner_radius_all(4)
+	sb.content_margin_left = 14
+	sb.content_margin_right = 14
+	sb.content_margin_top = 8
+	sb.content_margin_bottom = 8
+	return sb
+
+
+func _btn(text: String, size: int = 20) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.add_theme_font_size_override("font_size", size)
+	b.add_theme_stylebox_override("normal", _style(Color(0.12, 0.08, 0.06, 0.92), Color(0.75, 0.45, 0.15)))
+	b.add_theme_stylebox_override("hover", _style(Color(0.35, 0.16, 0.06, 0.95), Color(1.0, 0.7, 0.25)))
+	b.add_theme_stylebox_override("pressed", _style(Color(0.5, 0.22, 0.05, 0.95), Color(1.0, 0.8, 0.3)))
+	b.add_theme_stylebox_override("disabled", _style(Color(0.08, 0.08, 0.08, 0.85), Color(0.3, 0.3, 0.3)))
+	b.add_theme_color_override("font_color", PALE)
+	b.add_theme_color_override("font_disabled_color", Color(0.45, 0.45, 0.45))
+	b.focus_mode = Control.FOCUS_NONE
+	return b
+
+
+func _make_break_panel() -> void:
+	break_panel = PanelContainer.new()
+	break_panel.add_theme_stylebox_override("panel", _style(Color(0.05, 0.04, 0.04, 0.85), Color(0.6, 0.35, 0.12)))
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 8)
+	break_panel.add_child(vb)
+	break_label = Label.new()
+	break_label.add_theme_font_size_override("font_size", 20)
+	break_label.add_theme_color_override("font_color", PALE)
+	break_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vb.add_child(break_label)
+	var hb := HBoxContainer.new()
+	hb.add_theme_constant_override("separation", 12)
+	hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	vb.add_child(hb)
+	repair_btn = _btn("SỬA TƯỜNG", 20)
+	repair_btn.pressed.connect(func(): repair_pressed.emit())
+	hb.add_child(repair_btn)
+	start_btn = _btn("ĐỢT TIẾP THEO  [ENTER]", 20)
+	start_btn.pressed.connect(func(): start_pressed.emit())
+	hb.add_child(start_btn)
+	var tip := Label.new()
+	tip.text = "Click vòng sáng trên tường để xây / nâng cấp turret"
+	tip.add_theme_font_size_override("font_size", 15)
+	tip.add_theme_color_override("font_color", DIM)
+	tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vb.add_child(tip)
+	break_panel.visible = false
+	add_child(break_panel)
+
+
+func _make_build_panel() -> void:
+	build_panel = PanelContainer.new()
+	build_panel.add_theme_stylebox_override("panel", _style(Color(0.05, 0.04, 0.04, 0.93), Color(1.0, 0.7, 0.25)))
+	build_box = VBoxContainer.new()
+	build_box.add_theme_constant_override("separation", 6)
+	build_panel.add_child(build_box)
+	build_panel.visible = false
+	add_child(build_panel)
+
+
+func open_build(slot: int, screen_pos: Vector2, s: Dictionary, money: int) -> void:
+	build_slot = slot
+	for c in build_box.get_children():
+		c.queue_free()
+	var title := Label.new()
+	title.add_theme_font_size_override("font_size", 18)
+	title.add_theme_color_override("font_color", GOLD)
+	build_box.add_child(title)
+	if s.type == "":
+		title.text = "XÂY TURRET"
+		for type in ["gatling", "flamer", "mortar"]:
+			var d: Dictionary = T.TURRETS[type]
+			var cost: int = d.cost[0]
+			var b := _btn("%s  —  $%d\n%s" % [d.name, cost, d.desc], 16)
+			b.disabled = money < cost
+			b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			b.pressed.connect(func(): build_pressed.emit(slot, type))
+			build_box.add_child(b)
+	else:
+		var d: Dictionary = T.TURRETS[s.type]
+		title.text = "%s  —  CẤP %d" % [d.name, s.level]
+		if s.level < 3:
+			var cost: int = d.cost[s.level]
+			var b := _btn("NÂNG CẤP lên %d  —  $%d" % [s.level + 1, cost], 16)
+			b.disabled = money < cost
+			b.pressed.connect(func(): upgrade_pressed.emit(slot))
+			build_box.add_child(b)
+		else:
+			var l := Label.new()
+			l.text = "Cấp tối đa"
+			l.add_theme_color_override("font_color", DIM)
+			build_box.add_child(l)
+		var sb := _btn("BÁN  +$%d" % int(s.invested * T.SELL_BACK), 16)
+		sb.pressed.connect(func(): sell_pressed.emit(slot))
+		build_box.add_child(sb)
+	var close := _btn("ĐÓNG", 14)
+	close.pressed.connect(close_build)
+	build_box.add_child(close)
+	build_panel.visible = true
+	build_panel.reset_size()
+	await get_tree().process_frame
+	var vs := ov.size
+	var sz := build_panel.size
+	build_panel.position = Vector2(clampf(screen_pos.x - sz.x * 0.5, 10, vs.x - sz.x - 10), clampf(screen_pos.y - sz.y - 30, 10, vs.y - sz.y - 160))
+
+
+func close_build() -> void:
+	build_panel.visible = false
+	build_slot = -1
+
+
+func mouse_over_ui() -> bool:
+	var mp := ov.get_local_mouse_position()
+	for c in [build_panel, break_panel, start_screen_btn, restart_btn]:
+		if c.visible and Rect2(c.global_position, c.size).has_point(mp):
+			return true
+	return false
+
+
+func set_break(on: bool, time_left: float, repair_cost: int, money: int) -> void:
+	break_panel.visible = on
+	if not on:
+		close_build()
+		return
+	break_label.text = "NGHỈ GIỮA ĐỢT — đợt kế tiếp sau %d giây" % int(ceil(time_left))
+	repair_btn.text = "SỬA TƯỜNG  $%d" % repair_cost if repair_cost > 0 else "TƯỜNG NGUYÊN VẸN"
+	repair_btn.disabled = repair_cost <= 0 or money <= 0
+	break_panel.reset_size()
+	var vs := ov.size
+	break_panel.position = Vector2(vs.x * 0.5 - break_panel.size.x * 0.5, vs.y - break_panel.size.y - 120)
+
+
+func banner(text: String, sub: String = "", col: Color = PALE, dur: float = 3.0) -> void:
+	banner_text = text
+	banner_sub = sub
+	banner_col = col
+	banner_t = dur
+	banner_dur = dur
+
+
+func popup(text: String, col: Color = GOLD, size: int = 40) -> void:
+	popups.append({"text": text, "t": 1.3, "col": col, "size": size, "y": 0.0})
+	if popups.size() > 4:
+		popups.pop_front()
+
+
+func coin(from: Vector2) -> void:
+	if coins.size() < 40:
+		coins.append({"from": from, "t": 0.0})
+
+
+func show_screen(which: String, won: bool = false, stats: String = "") -> void:
+	screen = which
+	end_won = won
+	end_stats = stats
+	start_screen_btn.visible = which == "title"
+	restart_btn.visible = which == "end"
+
+
+func _process(dt: float) -> void:
+	banner_t = maxf(banner_t - dt, 0.0)
+	for p in popups:
+		p.t -= dt
+	popups = popups.filter(func(p): return p.t > 0.0)
+	for c in coins:
+		c.t += dt * 1.6
+	var before := coins.size()
+	coins = coins.filter(func(c): return c.t < 1.0)
+	if coins.size() < before:
+		money_bump = 1.0
+	money_bump = maxf(money_bump - dt * 4.0, 0.0)
+	var vs := ov.size
+	start_screen_btn.reset_size()
+	start_screen_btn.position = Vector2(vs.x * 0.5 - start_screen_btn.size.x * 0.5, vs.y * 0.66)
+	restart_btn.reset_size()
+	restart_btn.position = Vector2(vs.x * 0.5 - restart_btn.size.x * 0.5, vs.y * 0.7)
+	ov.queue_redraw()
+
+
+# ------------------------------------------------------------------ drawing
+
+func _txt(c: Control, pos: Vector2, text: String, size: int, col: Color, align := HORIZONTAL_ALIGNMENT_LEFT, width := -1.0, outline := 6) -> void:
+	if outline > 0:
+		c.draw_string_outline(font, pos, text, align, width, size, outline, Color(0, 0, 0, 0.85 * col.a))
+	c.draw_string(font, pos, text, align, width, size, col)
+
+
+func _bar(c: Control, r: Rect2, frac: float, col: Color, back := Color(0, 0, 0, 0.6)) -> void:
+	c.draw_rect(r.grow(2), Color(0, 0, 0, 0.7))
+	c.draw_rect(r, back)
+	c.draw_rect(Rect2(r.position, Vector2(r.size.x * clampf(frac, 0.0, 1.0), r.size.y)), col)
+
+
+func _shell_icon(c: Control, p: Vector2, full: bool) -> void:
+	var col := GOLD if full else Color(0.3, 0.28, 0.25)
+	c.draw_rect(Rect2(p + Vector2(0, 8), Vector2(12, 18)), col)
+	var pts := PackedVector2Array([p + Vector2(0, 8), p + Vector2(6, -2), p + Vector2(12, 8)])
+	c.draw_colored_polygon(pts, col.darkened(0.15))
+	c.draw_rect(Rect2(p + Vector2(-1, 22), Vector2(14, 4)), col.darkened(0.4))
+
+
+func _skull(c: Control, p: Vector2, s: float, col: Color) -> void:
+	c.draw_rect(Rect2(p + Vector2(-6, -7) * s, Vector2(12, 10) * s), col)
+	c.draw_rect(Rect2(p + Vector2(-4, 3) * s, Vector2(8, 4) * s), col)
+	c.draw_rect(Rect2(p + Vector2(-4, -4) * s, Vector2(3, 3) * s), Color(0, 0, 0))
+	c.draw_rect(Rect2(p + Vector2(1, -4) * s, Vector2(3, 3) * s), Color(0, 0, 0))
+
+
+func _house(c: Control, p: Vector2, col: Color) -> void:
+	c.draw_rect(Rect2(p + Vector2(-5, -2), Vector2(10, 8)), col)
+	c.draw_colored_polygon(PackedVector2Array([p + Vector2(-7, -2), p + Vector2(0, -8), p + Vector2(7, -2)]), col)
+
+
+func _coin_icon(c: Control, p: Vector2, r: float) -> void:
+	var pts := PackedVector2Array()
+	for i in 10:
+		var a := float(i) / 10.0 * TAU
+		pts.append(p + Vector2(cos(a), sin(a)) * r)
+	c.draw_colored_polygon(pts, GOLD)
+	c.draw_polyline(pts + PackedVector2Array([pts[0]]), Color(0.55, 0.35, 0.05), 2.0)
+	_txt(c, p + Vector2(-r * 0.4, r * 0.45), "$", int(r * 1.3), Color(0.5, 0.3, 0.05), HORIZONTAL_ALIGNMENT_LEFT, -1, 0)
+
+
+func _draw_overlay(c: Control) -> void:
+	var vs := c.size
+	if screen == "title":
+		_draw_title(c, vs)
+		return
+	if st.is_empty():
+		return
+	# top-left: wave
+	_txt(c, Vector2(28, 52), "ĐỢT %d/%d" % [st.wave, T.WAVES.size()], 38, PALE)
+	_txt(c, Vector2(30, 80), st.wave_name, 20, Color(1.0, 0.6, 0.3))
+	if st.wave_total > 0:
+		_bar(c, Rect2(30, 92, 240, 8), 1.0 - float(st.wave_left) / float(st.wave_total), Color(0.85, 0.3, 0.12))
+		_skull(c, Vector2(290, 96), 1.0, PALE)
+		_txt(c, Vector2(302, 103), "%d" % st.alive, 18, PALE)
+	# top-right: money + kills
+	var mx := vs.x - 30
+	_coin_icon(c, Vector2(mx - 200, 40), 15)
+	_txt(c, Vector2(mx - 178, 52), "%d" % st.money, int(34 + money_bump * 8), GOLD)
+	_txt(c, Vector2(mx - 178, 82), "Hạ gục: %d" % st.kills, 18, DIM)
+	# top-centre: city lives
+	var cx := vs.x * 0.5
+	_txt(c, Vector2(cx - 200, 38), "THÀNH", 18, PALE, HORIZONTAL_ALIGNMENT_CENTER, 400)
+	var lives: int = st.lives
+	for i in T.CITY_LIVES:
+		var col := Color(1.0, 0.55, 0.2) if i < lives else Color(0.2, 0.18, 0.17)
+		_house(c, Vector2(cx - T.CITY_LIVES * 9.0 + i * 18.0 + 9.0, 58), col)
+	if st.boss_frac >= 0.0:
+		_txt(c, Vector2(cx - 300, 96), "COLOSSUS", 22, RED, HORIZONTAL_ALIGNMENT_CENTER, 600)
+		_bar(c, Rect2(cx - 300, 104, 600, 14), st.boss_frac, Color(0.8, 0.1, 0.05))
+	# wall integrity strip (bottom centre), laid out like the wall itself
+	var wy := vs.y - 44
+	var segw := 46.0
+	_txt(c, Vector2(cx - 220, wy - 14), "TƯỜNG THÀNH", 15, DIM, HORIZONTAL_ALIGNMENT_CENTER, 440)
+	for i in 8:
+		var x := cx - 4.5 * segw + i * segw + (segw * 0.5 if i >= 4 else 0.0) - (segw * 0.25)
+		var f: float = st.wall[i]
+		var r := Rect2(x, wy, segw - 6, 16)
+		if f <= 0.0:
+			c.draw_rect(r, Color(0.15, 0.0, 0.0, 0.9))
+			c.draw_line(r.position, r.end, RED, 2.0)
+			c.draw_line(Vector2(r.position.x, r.end.y), Vector2(r.end.x, r.position.y), RED, 2.0)
+		else:
+			_bar(c, r, f, Color(1.0 - f, 0.25 + f * 0.6, 0.15).lerp(Color(0.8, 0.75, 0.6), 0.2))
+		if st.pile[i] > 0.5:
+			var pf: float = st.pile[i] / T.WALL_HEIGHT
+			c.draw_rect(Rect2(x, wy - 4 - 18 * pf, segw - 6, 18 * pf), Color(0.6, 0.1, 0.05, 0.85))
+	c.draw_rect(Rect2(cx - segw * 0.25 - 4, wy - 6, segw * 0.5 + 8 - 6, 22), Color(0.5, 0.48, 0.45))
+	# bottom-left: weapons
+	var bx := 30.0
+	var by := vs.y - 120
+	_txt(c, Vector2(bx, by), "SÚNG MÁY", 16, DIM)
+	var heat: float = st.heat
+	var hc := Color(1.0, 0.85 - heat * 0.6, 0.2 - heat * 0.2)
+	if st.overheated:
+		hc = RED if fmod(Time.get_ticks_msec() / 120.0, 2.0) < 1.0 else Color(0.5, 0.1, 0.05)
+	_bar(c, Rect2(bx, by + 8, 220, 12), heat, hc)
+	if st.overheated:
+		_txt(c, Vector2(bx + 230, by + 20), "QUÁ NHIỆT!", 16, RED)
+	_txt(c, Vector2(bx, by + 46), "LỰU [CHUỘT PHẢI]", 16, DIM)
+	for i in T.GL_MAX:
+		_shell_icon(c, Vector2(bx + 170 + i * 20, by + 26), i < st.grenades)
+	_txt(c, Vector2(bx, by + 76), "HÀO LỬA [SPACE]", 16, DIM)
+	_bar(c, Rect2(bx + 170, by + 64, 120, 10), st.moat_frac, Color(1.0, 0.45, 0.1) if st.moat_frac >= 1.0 else Color(0.5, 0.3, 0.15))
+	_txt(c, Vector2(bx, by + 104), "PHÁO KÍCH [Q]", 16, DIM)
+	var af: float = st.art_frac
+	var acol := Color(1.0, 0.25, 0.15) if af >= 1.0 else Color(0.55, 0.2, 0.15)
+	if af >= 1.0 and fmod(Time.get_ticks_msec() / 250.0, 2.0) < 1.0:
+		acol = GOLD
+	_bar(c, Rect2(bx + 170, by + 92, 120, 10), af, acol)
+	# banner
+	if banner_t > 0.0:
+		var k := clampf(minf(banner_t, banner_dur - banner_t) / 0.35, 0.0, 1.0)
+		var bc := Color(banner_col.r, banner_col.g, banner_col.b, k)
+		c.draw_rect(Rect2(0, vs.y * 0.27, vs.x, 110), Color(0, 0, 0, 0.45 * k))
+		_txt(c, Vector2(0, vs.y * 0.27 + 62), banner_text, 56, bc, HORIZONTAL_ALIGNMENT_CENTER, vs.x, 10)
+		if banner_sub != "":
+			_txt(c, Vector2(0, vs.y * 0.27 + 96), banner_sub, 22, Color(PALE.r, PALE.g, PALE.b, k), HORIZONTAL_ALIGNMENT_CENTER, vs.x)
+	# kill popups
+	var py := vs.y * 0.2
+	for p in popups:
+		var a: float = clampf(p.t / 0.4, 0.0, 1.0)
+		var sc: float = 1.0 + maxf(p.t - 1.1, 0.0) * 3.0
+		var col: Color = p.col
+		_txt(c, Vector2(0, py), p.text, int(p.size * sc), Color(col.r, col.g, col.b, a), HORIZONTAL_ALIGNMENT_CENTER, vs.x, 8)
+		py += p.size + 8
+	# flying coins
+	for co in coins:
+		var t: float = co.t
+		var to := Vector2(mx - 200, 40)
+		var from: Vector2 = co.from
+		var mid := (from + to) * 0.5 + Vector2(0, -120)
+		var p := from.lerp(mid, t).lerp(mid.lerp(to, t), t)
+		_coin_icon(c, p, 7)
+	# crosshair
+	if screen == "play" and st.aiming:
+		var m := c.get_local_mouse_position()
+		var cc := RED if st.overheated else Color(1, 1, 1, 0.9)
+		var g := 7.0 + heat * 10.0
+		for d in [Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1)]:
+			c.draw_line(m + d * g, m + d * (g + 11), Color(0, 0, 0, 0.7), 4.0)
+			c.draw_line(m + d * g, m + d * (g + 11), cc, 2.0)
+		c.draw_rect(Rect2(m - Vector2(1.5, 1.5), Vector2(3, 3)), cc)
+	if st.lives_flash > 0.0:
+		c.draw_rect(Rect2(Vector2.ZERO, vs), Color(0.6, 0.0, 0.0, st.lives_flash * 0.35))
+	if screen == "end":
+		_draw_end(c, vs)
+	if st.paused:
+		c.draw_rect(Rect2(Vector2.ZERO, vs), Color(0, 0, 0, 0.5))
+		_txt(c, Vector2(0, vs.y * 0.45), "TẠM DỪNG", 60, PALE, HORIZONTAL_ALIGNMENT_CENTER, vs.x, 10)
+		_txt(c, Vector2(0, vs.y * 0.45 + 44), "ESC để tiếp tục", 22, DIM, HORIZONTAL_ALIGNMENT_CENTER, vs.x)
+
+
+func _draw_title(c: Control, vs: Vector2) -> void:
+	c.draw_rect(Rect2(Vector2.ZERO, vs), Color(0, 0, 0, 0.35))
+	_txt(c, Vector2(0, vs.y * 0.3), "EMBERWALL", 110, Color(1.0, 0.6, 0.2), HORIZONTAL_ALIGNMENT_CENTER, vs.x, 14)
+	_txt(c, Vector2(0, vs.y * 0.3 + 56), "T Ư Ờ N G   L Ử A", 30, PALE, HORIZONTAL_ALIGNMENT_CENTER, vs.x, 8)
+	var lines := [
+		"Bức tường cuối cùng. Mười đợt xác sống. Cầm cự đến bình minh.",
+		"",
+		"Chuột: ngắm      Chuột trái: súng máy hạng nặng      Chuột phải: súng phóng lựu",
+		"Space: đốt hào dầu      Q: pháo kích (khi thanh đầy)      R: sửa khẩn cấp đoạn tường yếu nhất",
+		"Giữa các đợt: click vòng sáng trên tường để xây turret      Esc: tạm dừng",
+	]
+	var y := vs.y * 0.3 + 120
+	for l in lines:
+		_txt(c, Vector2(0, y), l, 20, PALE if l.begins_with("Bức") else DIM, HORIZONTAL_ALIGNMENT_CENTER, vs.x)
+		y += 32
+
+
+func _draw_end(c: Control, vs: Vector2) -> void:
+	c.draw_rect(Rect2(Vector2.ZERO, vs), Color(0, 0, 0, 0.45 if end_won else 0.6))
+	if end_won:
+		_txt(c, Vector2(0, vs.y * 0.36), "BÌNH MINH", 100, Color(1.0, 0.8, 0.45), HORIZONTAL_ALIGNMENT_CENTER, vs.x, 14)
+		_txt(c, Vector2(0, vs.y * 0.36 + 52), "Thành đã đứng vững qua đêm dài nhất.", 26, PALE, HORIZONTAL_ALIGNMENT_CENTER, vs.x)
+	else:
+		_txt(c, Vector2(0, vs.y * 0.36), "THÀNH THẤT THỦ", 90, RED, HORIZONTAL_ALIGNMENT_CENTER, vs.x, 14)
+		_txt(c, Vector2(0, vs.y * 0.36 + 52), "Xác sống đã tràn vào thành.", 26, PALE, HORIZONTAL_ALIGNMENT_CENTER, vs.x)
+	var y := vs.y * 0.36 + 100
+	for l in end_stats.split("\n"):
+		_txt(c, Vector2(0, y), l, 22, DIM, HORIZONTAL_ALIGNMENT_CENTER, vs.x)
+		y += 30
