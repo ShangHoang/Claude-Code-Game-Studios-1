@@ -24,7 +24,9 @@ const OVER_INTERVAL := 0.45         # seconds between zombies spilling over a fu
 const MG_RPS := 14.0
 const MG_DAMAGE := 28.0
 const MG_PIERCE := 2
-const MG_SPREAD_DEG := 1.1
+const MG_SPREAD_DEG := 0.3          # cone half-angle when cold
+const MG_HEAT_SPREAD := 1.0         # spread grows by this x heat (hot gun = 2x spread)
+const AIM_ASSIST_PX := 34.0         # cursor snaps to a zombie within this many pixels (at 900p)
 const MG_HEAT_PER_SHOT := 0.017
 const MG_COOL_PER_SEC := 0.38
 const MG_OVERHEAT_LOCK := 1.6

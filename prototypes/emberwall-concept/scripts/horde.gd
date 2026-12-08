@@ -115,6 +115,49 @@ void fragment() {
 }
 """
 
+## Second pass: draws a glowing silhouette only where a zombie is hidden behind the wall,
+## so the crowd at the wall foot stays visible and shootable.
+const XRAY_FRAGMENT := """
+uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
+uniform vec3 xray_color : source_color = vec3(1.0, 0.25, 0.08);
+void fragment() {
+	float scene = textureLod(depth_tex, SCREEN_UV, 0.0).r;
+	vec4 sv = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, scene, 1.0);
+	float scene_lin = -sv.z / sv.w;
+	float me_lin = -VERTEX.z;
+	if (me_lin < scene_lin + 1.2 || v_wz < -9.0) { discard; }
+	float rim = 1.0 - abs(dot(normalize(NORMAL), normalize(-VERTEX)));
+	float eye = (v_flag > 0.5 && v_flag < 1.5) ? 1.0 : 0.0;
+	ALBEDO = xray_color * (0.6 + rim * 1.4) + vec3(1.0, 0.85, 0.4) * eye * 2.0;
+	ALPHA = 0.32 + rim * 0.35 + eye * 0.5;
+}
+"""
+
+
+const HIT_PAD := 0.3  # extra hit radius (m) so shots that look like hits are hits
+
+
+## The living zombie whose body is nearest the cursor on screen, within max_px; INF if none.
+func pick_on_screen(cam: Camera3D, mp: Vector2, max_px: float) -> Vector3:
+	var best := Vector3.INF
+	var best_d := max_px * max_px
+	for o in zs:
+		if not o.alive:
+			continue
+		var c: Vector3 = o.pos + Vector3(0, 1.05 * o.scale, 0)
+		if cam.is_position_behind(c):
+			continue
+		var sp := cam.unproject_position(c)
+		var d2 := sp.distance_squared_to(mp)
+		# bigger zombies get a bigger catch area
+		var k: float = 1.0 + (o.scale - 1.2) * 0.5
+		d2 /= k * k
+		if d2 < best_d:
+			best_d = d2
+			best = c
+	return best
+
+
 class Z:
 	var kind := 0
 	var pos := Vector3.ZERO
@@ -148,6 +191,8 @@ var mats: Array = []
 var corpse_mm: Array = []
 var corpse_idx := [0, 0]
 var corpse_mat: Array = []
+var xmats: Array = []
+var last_hit_count := 0
 var now := 0.0
 var rng := RandomNumberGenerator.new()
 var grid := {}
@@ -169,6 +214,9 @@ func _ready() -> void:
 	rng.randomize()
 	var sh := Shader.new()
 	sh.code = ZOMBIE_SHADER
+	var xsh := Shader.new()
+	var base_code: String = ZOMBIE_SHADER.substr(0, ZOMBIE_SHADER.find("void fragment()"))
+	xsh.code = base_code.replace("render_mode cull_disabled;", "render_mode cull_disabled, unshaded, depth_test_disabled, depth_draw_never, blend_mix, fog_disabled;").replace("varying float v_seed;", "varying float v_seed;\nvarying float v_wz;").replace("v_burn = cu.w;", "v_burn = cu.w;\n\tv_wz = (MODEL_MATRIX * vec4(p, 1.0)).z;") + XRAY_FRAGMENT
 	for ki in KINDS.size():
 		var kind: String = KINDS[ki]
 		var mesh := M.zombie(kind)
@@ -196,6 +244,13 @@ func _ready() -> void:
 			mat.set_shader_parameter("arm_amp", 0.6)
 			mat.set_shader_parameter("eye_color", Color(1.0, 0.1, 0.05))
 			mat.set_shader_parameter("eye_glow", 9.0)
+		var xm := ShaderMaterial.new()
+		xm.shader = xsh
+		for pn in ["lean", "leg_amp", "arm_base", "arm_amp"]:
+			if mat.get_shader_parameter(pn) != null:
+				xm.set_shader_parameter(pn, mat.get_shader_parameter(pn))
+		mat.next_pass = xm
+		xmats.append(xm)
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
 		mm.use_colors = true
@@ -284,6 +339,8 @@ func update(dt: float) -> void:
 	for m in mats:
 		m.set_shader_parameter("now", now)
 	for m in corpse_mat:
+		m.set_shader_parameter("now", now)
+	for m in xmats:
 		m.set_shader_parameter("now", now)
 	kill_streak_frame = 0
 	_build_grid()
@@ -552,24 +609,37 @@ func hit_ray(a: Vector3, b: Vector3, dmg: float, pierce: int, ignite_hit: bool =
 		return b
 	var dn := d / L
 	var hits := []
+	var hx := Vector2(dn.x, dn.z)
+	var hl2 := hx.length_squared()
 	for o in zs:
 		if not o.alive:
 			continue
-		var s: float = o.scale
-		var r: float = o.radius + 0.12
-		# quick reject on horizontal distance to the line
-		for hf in [1.0, 0.45, 1.6]:
-			var hy: float = o.pos.y + hf * s
-			if absf(dn.y) < 0.001:
-				continue
-			var t := (hy - a.y) / dn.y
-			if t < 0.0 or t > L:
-				continue
-			var px: float = a.x + dn.x * t - o.pos.x
-			var pz: float = a.z + dn.z * t - o.pos.z
-			if px * px + pz * pz < r * r:
-				hits.append([t, o])
-				break
+		var sc: float = o.scale
+		# body = vertical cylinder from the feet to the top of the head, a little generous
+		var r: float = o.radius * sc * 0.85 + HIT_PAD
+		var y0: float = o.pos.y - 0.1
+		var y1: float = o.pos.y + 1.95 * sc
+		# t-range where the ray is inside the body's height
+		var t0 := 0.0
+		var t1 := L
+		if absf(dn.y) > 0.0001:
+			var ta := (y0 - a.y) / dn.y
+			var tb := (y1 - a.y) / dn.y
+			t0 = maxf(t0, minf(ta, tb))
+			t1 = minf(t1, maxf(ta, tb))
+		elif a.y < y0 or a.y > y1:
+			continue
+		if t0 > t1:
+			continue
+		# closest horizontal approach inside that range
+		var rel := Vector2(o.pos.x - a.x, o.pos.z - a.z)
+		var tc := t0
+		if hl2 > 0.000001:
+			tc = clampf(rel.dot(hx) / hl2, t0, t1)
+		var q := rel - hx * tc
+		if q.length_squared() < r * r:
+			hits.append([tc, o])
+	last_hit_count = hits.size()
 	if hits.is_empty():
 		return b
 	hits.sort_custom(func(x, y): return x[0] < y[0])

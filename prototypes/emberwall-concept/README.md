@@ -30,6 +30,12 @@ played in real time; audio not yet heard.
 - Horde of 400–600 animated zombies renders via MultiMesh + GPU particle pools; script cost
   ~22 ms/frame at 390 alive on the slow container CPU (expect far less on a desktop).
 - Turrets alone barely hold wave 5; the player's guns are needed from wave 3 on.
+- Playtest 1 (user): aiming was bad (~2/10 hits) and zombies at the wall foot were hidden
+  behind the wall. Fixed: cylinder hitboxes +0.3 m, aim assist snaps to the zombie within
+  34 px of the cursor (re-checked every bullet), spread 1.1° -> 0.3° (0.6° hot), camera
+  raised, and an x-ray silhouette pass shows zombies hidden behind the wall near its foot.
+  Test bot with ±14 px cursor slop: 155/155 locked shots hit.
+- Aim assist makes early waves much easier; rebalance when the upgrade tree lands.
 - Open: real-time feel, audio mix, difficulty curve waves 6–10.
 
 Evidence screenshots: `production/qa/evidence/emberwall/`.

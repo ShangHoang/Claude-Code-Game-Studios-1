@@ -33,6 +33,14 @@ var gun_muzzle: Node3D
 var barrel_mat: StandardMaterial3D
 var gun_light: OmniLight3D
 var aim := Vector3(0, 0, -30)
+var aim_locked := false
+var test_retarget := 0.0
+var test_mp := Vector2(800, 400)
+var test_target = null
+var test_slop := Vector2.ZERO
+var shots_fired := 0
+var shots_hit := 0
+var return_stats_skip := false
 var heat := 0.0
 var overheated := 0.0
 var fire_acc := 0.0
@@ -167,7 +175,7 @@ func _build_camera() -> void:
 	cam.fov = 64.0
 	cam.far = 900.0
 	add_child(cam)
-	cam_base = Transform3D(Basis(), Vector3(0, 27.0, 15.0)).looking_at(Vector3(0, 0.0, -27), Vector3.UP)
+	cam_base = Transform3D(Basis(), Vector3(0, 31.0, 10.0)).looking_at(Vector3(0, 0.0, -25), Vector3.UP)
 	cam.global_transform = cam_base
 	var attrs := CameraAttributesPractical.new()
 	cam.attributes = attrs
@@ -449,12 +457,29 @@ func _spawn_from_group(g: Dictionary) -> void:
 # ------------------------------------------------------------------ player weapons
 
 func _update_aim(dt: float) -> void:
-	if autofire:
-		var tgt: Vector3 = horde.densest(Vector3(0, 0, 0), 8.0, 90.0)
-		if tgt != Vector3.INF:
-			aim = aim.lerp(tgt + Vector3(0, 1, 0), minf(dt * 3.0, 1.0))
-		return
 	var mp := get_viewport().get_mouse_position()
+	if autofire:
+		# test bot: hover the cursor near a zombie with human-like slop, then use the real aim path
+		test_retarget -= dt
+		if test_retarget <= 0.0:
+			test_retarget = 0.6
+			var cands := []
+			for o in horde.zs:
+				if o.alive and o.pos.z > -60.0:
+					cands.append(o)
+			if not cands.is_empty():
+				test_target = cands[rng.randi() % cands.size()]
+			test_slop = Vector2(rng.randf_range(-14, 14), rng.randf_range(-14, 14))
+		if test_target != null and test_target.alive:
+			test_mp = cam.unproject_position(test_target.pos + Vector3(0, 1.1 * test_target.scale, 0)) + test_slop
+		mp = test_mp
+	# aim assist: snap to the zombie under (or right next to) the cursor
+	var snap: Vector3 = horde.pick_on_screen(cam, mp, T.AIM_ASSIST_PX * get_viewport().get_visible_rect().size.y / 900.0)
+	if snap != Vector3.INF:
+		aim = snap
+		aim_locked = true
+		return
+	aim_locked = false
 	var o := cam.project_ray_origin(mp)
 	var d := cam.project_ray_normal(mp)
 	var p := Vector3.ZERO
@@ -499,11 +524,13 @@ func _update_gun(dt: float) -> void:
 
 
 func _mg_shot() -> void:
+	if aim_locked:
+		_update_aim(0.0)  # the locked zombie may have died to the previous bullet
 	var m := gun_muzzle.global_position
 	var dir := (aim - m).normalized()
-	var spread := deg_to_rad(T.MG_SPREAD_DEG) * (1.0 + heat)
+	var spread := deg_to_rad(T.MG_SPREAD_DEG) * (1.0 + heat * T.MG_HEAT_SPREAD)
 	dir = dir.rotated(Vector3.UP, rng.randf_range(-spread, spread)).normalized()
-	dir.y += rng.randf_range(-spread, spread) * 0.6
+	dir.y += rng.randf_range(-spread, spread) * 0.4
 	dir = dir.normalized()
 	var far := m + dir * 220.0
 	if dir.y < -0.001:
@@ -511,6 +538,13 @@ func _mg_shot() -> void:
 	var end: Vector3 = horde.hit_ray(m, far, T.MG_DAMAGE, T.MG_PIERCE)
 	fx.tracer(m, end, 0.22, 210.0, 12.0)
 	fx.muzzle(m, dir, 1.0)
+	if not aim_locked:
+		return_stats_skip = true
+	else:
+		return_stats_skip = false
+		shots_fired += 1
+	if horde.last_hit_count > 0 and not return_stats_skip:
+		shots_hit += 1
 	if end.is_equal_approx(far):
 		fx.dirt_hit(far)
 		var blown: Array = world.damage_props(far, T.MG_DAMAGE)
@@ -806,7 +840,7 @@ func _update_camera(dt: float) -> void:
 	else:
 		# lean the view a little toward where the gun points
 		var lx := clampf(aim.x * 0.12, -6.0, 6.0)
-		t = Transform3D(Basis(), cam_base.origin + Vector3(lx * 0.4, 0, 0)).looking_at(Vector3(lx, 0.0, -27), Vector3.UP)
+		t = Transform3D(Basis(), cam_base.origin + Vector3(lx * 0.4, 0, 0)).looking_at(Vector3(lx, 0.0, -25), Vector3.UP)
 	if args.has("cam"):
 		var c: PackedStringArray = String(args["cam"]).split(",")
 		t = Transform3D(Basis(), Vector3(float(c[0]), float(c[1]), float(c[2]))).looking_at(Vector3(float(c[3]), float(c[4]), float(c[5])), Vector3.UP)
@@ -846,6 +880,7 @@ func _test_hooks(dt: float) -> void:
 		print("PROF avg ms/frame: ", float(prof_us) / maxf(prof_n, 1) / 1000.0, " frames=", prof_n)
 		prof_us = 0
 		prof_n = 0
+		print("ACCURACY ", shots_hit, "/", shots_fired)
 		print("SHOT ", shot_n, " t=", tt, " alive=", horde.alive_count(), " fps=", Engine.get_frames_per_second(), " wave=", wave)
 		shot_n += 1
 	if quit_at > 0.0 and tt >= quit_at:
