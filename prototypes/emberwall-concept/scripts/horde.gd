@@ -13,12 +13,17 @@ signal killed(kind: String, pos: Vector3, cause: String)
 signal leaked(pos: Vector3)
 signal boulder_hit(pos: Vector3)
 
-const KINDS := ["walker", "runner", "brute", "bloater", "colossus"]
-const CAPS := [760, 280, 50, 50, 2]
+const KINDS := ["walker", "runner", "brute", "bloater", "colossus", "shield", "thrower", "spitter", "leaper"]
+const CAPS := [760, 280, 50, 50, 3, 30, 40, 40, 90]
+const K_SHIELD := 5
+const K_THROWER := 6
+const K_SPITTER := 7
+const K_LEAPER := 8
 const ST_WALK := 0
 const ST_WALL := 1
 const ST_THROUGH := 2
 const ST_OVER := 3
+const ST_RANGED := 4  # thrower / spitter standing off and lobbing
 
 const ZOMBIE_SHADER := """
 shader_type spatial;
@@ -138,13 +143,13 @@ void fragment() {
 const HIT_PAD := 0.3  # extra hit radius (m) so shots that look like hits are hits
 
 
-## The living zombie whose body is nearest the cursor on screen, within max_px; INF if none.
 ## Show every hidden zombie as a silhouette (used for the last few of a wave).
 func set_xray_all(on: bool) -> void:
 	for m in xmats:
 		m.set_shader_parameter("xray_all", 1.0 if on else 0.0)
 
 
+## The living zombie whose body is nearest the cursor on screen, within max_px; INF if none.
 func pick_on_screen(cam: Camera3D, mp: Vector2, max_px: float) -> Vector3:
 	var best := Vector3.INF
 	var best_d := max_px * max_px
@@ -187,6 +192,8 @@ class Z:
 	var radius := 0.4
 	var timer := 0.0
 	var over_t := 0.0
+	var hold_z := 0.0
+	var lane_x := INF
 
 var wall  # wall.gd
 var fx    # fx.gd
@@ -201,6 +208,12 @@ var corpse_mat: Array = []
 var xmats: Array = []
 var last_hit_count := 0
 var moat_mult := 1.0
+var shield_mult := 1.0  # bullet damage vs shields (cards can raise it)
+var stun_mult := 1.0    # how long turrets stay knocked out
+var turrets  # turrets.gd, for throwers and spitters to target
+var lanes: Array = []      # streets / canyon lines to follow while z < lane_end_z
+var lane_end_z := -999.0
+var burn_mult := 1.0
 var now := 0.0
 var rng := RandomNumberGenerator.new()
 var grid := {}
@@ -251,6 +264,26 @@ func _ready() -> void:
 			mat.set_shader_parameter("arm_base", 0.5)
 			mat.set_shader_parameter("arm_amp", 0.6)
 			mat.set_shader_parameter("eye_color", Color(1.0, 0.1, 0.05))
+			mat.set_shader_parameter("eye_glow", 9.0)
+		elif kind == "shield":
+			mat.set_shader_parameter("lean", 0.05)
+			mat.set_shader_parameter("leg_amp", 0.3)
+			mat.set_shader_parameter("arm_base", 1.2)
+			mat.set_shader_parameter("arm_amp", 0.05)
+		elif kind == "thrower":
+			mat.set_shader_parameter("lean", 0.35)
+			mat.set_shader_parameter("arm_base", 0.3)
+			mat.set_shader_parameter("arm_amp", 0.4)
+			mat.set_shader_parameter("eye_color", Color(1.0, 0.55, 0.2))
+		elif kind == "spitter":
+			mat.set_shader_parameter("eye_color", Color(0.6, 1.0, 0.3))
+			mat.set_shader_parameter("lean", 0.3)
+		elif kind == "leaper":
+			mat.set_shader_parameter("lean", 0.6)
+			mat.set_shader_parameter("leg_amp", 0.95)
+			mat.set_shader_parameter("arm_base", 0.6)
+			mat.set_shader_parameter("arm_amp", 0.7)
+			mat.set_shader_parameter("eye_color", Color(1.0, 0.15, 0.1))
 			mat.set_shader_parameter("eye_glow", 9.0)
 		var xm := ShaderMaterial.new()
 		xm.shader = xsh
@@ -320,14 +353,26 @@ func spawn(kind: String, x: float, z: float, tx: float) -> Z:
 	o.seed = rng.randf() * 0.98
 	o.cseed = rng.randf()
 	o.depth = rng.randf_range(0.0, 2.6) if o.kind < 2 else rng.randf_range(0.0, 0.8)
+	if o.kind == K_THROWER:
+		o.hold_z = rng.randf_range(T.THROWER_STOP_Z[0], T.THROWER_STOP_Z[1])
+	elif o.kind == K_SPITTER:
+		o.hold_z = rng.randf_range(T.SPITTER_STOP_Z[0], T.SPITTER_STOP_Z[1])
 	o.radius = d.radius * o.scale
 	# keep away from the central tower and the wall ends
 	if absf(tx) < 5.6:
 		tx = 5.6 * (1.0 if tx >= 0.0 else -1.0) + rng.randf_range(0.0, 2.0) * signf(tx + 0.001)
 	o.tx = clampf(tx, -51.5, 51.5)
+	if not lanes.is_empty():
+		var best_l: float = lanes[0]
+		for l in lanes:
+			if absf(l - x) < absf(best_l - x):
+				best_l = l
+		o.lane_x = best_l + rng.randf_range(-3.2, 3.2)
 	var g := rng.randf_range(0.8, 1.1)
 	o.tint = Color(g * rng.randf_range(0.9, 1.1), g, g * rng.randf_range(0.9, 1.1))
 	o.timer = rng.randf_range(0.0, T.COLOSSUS_THROW_EVERY)
+	if o.kind == K_THROWER or o.kind == K_SPITTER:
+		o.timer = rng.randf_range(0.5, 2.0)
 	zs.append(o)
 	if o.kind == 4:
 		boss = o
@@ -390,7 +435,7 @@ func _step(o: Z, dt: float, wall_dmg: Array) -> void:
 	# burning
 	if o.burn > 0.0:
 		o.burn -= dt
-		_damage(o, T.BURN_DPS * dt, "fire", o.pos)
+		_damage(o, T.BURN_DPS * burn_mult * dt, "fire", o.pos)
 		if not o.alive:
 			return
 		if rng.randf() < dt * (7.0 if o.kind != 4 else 40.0):
@@ -406,11 +451,15 @@ func _step(o: Z, dt: float, wall_dmg: Array) -> void:
 	match o.state:
 		ST_WALK:
 			var target := Vector3(o.tx + sin(now * 0.4 + o.seed * 20.0) * 1.5, 0, front)
+			if o.lane_x != INF and o.pos.z < lane_end_z:
+				target = Vector3(o.lane_x + sin(now * 0.4 + o.seed * 20.0) * 1.2, 0, lane_end_z + 2.0)
 			var to := target - o.pos
 			to.y = 0.0
 			var dist := to.length()
 			var spd := o.speed * (1.25 if o.burn > 0.0 else 1.0)
-			if dist < 0.3 or o.pos.z >= front - 0.05:
+			if (o.kind == K_THROWER or o.kind == K_SPITTER) and o.pos.z >= o.hold_z:
+				o.state = ST_RANGED
+			elif dist < 0.3 or o.pos.z >= front - 0.05:
 				_arrive(o)
 			else:
 				var dir := to / dist
@@ -440,6 +489,25 @@ func _step(o: Z, dt: float, wall_dmg: Array) -> void:
 						audio.play("crumble", -14.0, 0.3)
 			elif o.kind == 4:
 				_boss_think(o, dt)
+			elif o.kind == K_LEAPER:
+				# crouch on the rubble, then vault the wall
+				o.timer -= dt
+				o.pos.y = move_toward(o.pos.y, 1.2, dt * 3.0)
+				if o.timer <= 0.0:
+					o.state = ST_OVER
+					o.over_t = 0.0
+					if audio:
+						audio.play("roar", -10.0, 0.3)
+		ST_RANGED:
+			o.yaw = lerp_angle(o.yaw, 0.0, dt * 3.0)
+			o.timer -= dt
+			if o.timer <= 0.0:
+				if o.kind == K_THROWER:
+					o.timer = T.THROW_EVERY * rng.randf_range(0.85, 1.15)
+					_lob(o, "rock")
+				else:
+					o.timer = T.SPIT_EVERY * rng.randf_range(0.85, 1.15)
+					_lob(o, "acid")
 		ST_THROUGH:
 			o.pos.y = move_toward(o.pos.y, 0.6 if o.pos.z < 2.0 else 0.0, dt * 2.0)
 			o.pos += Vector3(0, 0, o.speed * (0.45 if o.pos.z < 2.0 else 1.0) * dt)  # scrambling over rubble
@@ -450,7 +518,9 @@ func _step(o: Z, dt: float, wall_dmg: Array) -> void:
 		ST_OVER:
 			o.over_t += dt
 			var k := clampf(o.over_t / 0.9, 0.0, 1.0)
-			o.pos.y = lerpf(o.pos.y, T.WALL_HEIGHT + 0.9, k)
+			if o.kind == K_LEAPER:
+				k = clampf(o.over_t / 0.6, 0.0, 1.0)
+			o.pos.y = lerpf(o.pos.y, T.WALL_HEIGHT + 0.9 + (2.5 if o.kind == K_LEAPER else 0.0) * sin(k * PI), k)
 			o.pos.z = lerpf(T.WALL_FRONT_Z, 2.5, k * k)
 			if k >= 1.0:
 				o.alive = false
@@ -475,6 +545,8 @@ func _arrive(o: Z) -> void:
 	else:
 		o.state = ST_WALL
 		o.timer = rng.randf_range(0.5, 1.5)
+		if o.kind == K_LEAPER:
+			o.timer = T.LEAP_DELAY
 
 
 func _send_one_over(seg: int) -> void:
@@ -521,6 +593,62 @@ func _boss_think(o: Z, dt: float) -> void:
 			audio.play("roar", -2.0, 0.15)
 
 
+## Thrower rock / spitter acid: an arcing projectile at a turret or the wall.
+func _lob(o: Z, what: String) -> void:
+	var built := []
+	if turrets:
+		for i in turrets.slots.size():
+			var sl = turrets.slots[i]
+			if sl.type != "" and not sl.disabled:
+				if what == "rock" or absf(sl.x - o.pos.x) < 18.0:
+					built.append(i)
+	var tgt := Vector3(clampf(o.pos.x + rng.randf_range(-6, 6), -50, 50), rng.randf_range(2.0, 6.0), -1.7)
+	var slot := -1
+	if not built.is_empty() and rng.randf() < (0.6 if what == "rock" else 0.7):
+		slot = built[rng.randi() % built.size()]
+		tgt = turrets.slots[slot].root.global_position + Vector3(0, 1.2, 0)
+	var start := o.pos + Vector3(0, 2.2 * o.scale, 0)
+	var tt := clampf(start.distance_to(tgt) / (24.0 if what == "rock" else 16.0), 0.7, 2.2)
+	var vel := (tgt - start) / tt + Vector3(0, 0.5 * 9.8 * tt, 0)
+	var mi := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 0.45 if what == "rock" else 0.3
+	sm.height = sm.radius * 1.7
+	sm.radial_segments = 6
+	sm.rings = 3
+	mi.mesh = sm
+	mi.material_override = M.mat(Color(0.35, 0.33, 0.3), 0.9) if what == "rock" else M.mat_emit(Color(0.5, 1.0, 0.2), 2.5)
+	mi.position = start
+	add_child(mi)
+	boulders.append({"n": mi, "vel": vel, "seg": wall.seg_at_x(tgt.x), "t": 0.0, "what": what, "slot": slot, "tz": tgt.z})
+	if audio:
+		audio.play("launch" if what == "rock" else "splat", -14.0, 0.3)
+
+
+func _lob_hit(b: Dictionary, p: Vector3) -> void:
+	var seg: int = wall.seg_at_x(p.x)
+	if b.what == "rock":
+		if seg >= 0:
+			wall.damage(seg, T.ROCK_WALL_DAMAGE)
+		fx.bricks(p, 2, Vector3(0, 0.4, -1), 0.7)
+		fx.explosion(p, 1.5, 0.35)
+		if b.slot >= 0:
+			turrets.stun(b.slot, T.ROCK_STUN * stun_mult)
+	else:
+		if seg >= 0:
+			wall.damage(seg, T.SPIT_WALL_DAMAGE)
+		fx.gas_burst(p - Vector3(0, 1.0, 0))
+		for k in 10:
+			fx.spawn("spark", p, Vector3(rng.randf_range(-4, 4), rng.randf_range(1, 5), rng.randf_range(-4, 1)), 0.12, 0.03, 0.6, 9.0)
+		if turrets:
+			for i in turrets.slots.size():
+				var sl = turrets.slots[i]
+				if sl.type != "" and absf(sl.x - p.x) < T.SPIT_STUN_RADIUS:
+					turrets.stun(i, T.SPIT_STUN * stun_mult)
+		if audio:
+			audio.play("splat", -6.0, 0.2)
+
+
 func _update_boulders(dt: float) -> void:
 	for i in range(boulders.size() - 1, -1, -1):
 		var b = boulders[i]
@@ -529,6 +657,16 @@ func _update_boulders(dt: float) -> void:
 		mi.position += b.vel * dt
 		mi.rotation += Vector3(3, 2, 1) * dt
 		b.t += dt
+		if b.get("what", "") != "":
+			if b.what == "acid":
+				fx.spawn("gas", mi.position, -b.vel * 0.05, 0.3, 0.9, 0.6, 0.0)
+			else:
+				fx.spawn("dust", mi.position, -b.vel * 0.05, 0.3, 1.0, 0.6, 0.0)
+			if mi.position.z >= b.tz - 0.2 or mi.position.y < 0.3:
+				_lob_hit(b, mi.position)
+				mi.queue_free()
+				boulders.remove_at(i)
+			continue
 		if rng.randf() < 0.9:
 			fx.spawn("fire", mi.position, -b.vel * 0.1, 1.4, 2.8, 0.5, -1.0)
 			fx.spawn("smoke", mi.position, -b.vel * 0.05, 1.0, 4.0, 2.5, -0.2)
@@ -592,7 +730,7 @@ func _kill(o: Z, cause: String, from: Vector3) -> void:
 
 
 func _add_corpse(o: Z, charred: bool) -> void:
-	var ci := 1 if o.kind >= 2 else 0
+	var ci := 1 if o.kind >= 2 and o.kind <= K_SHIELD else 0
 	var mm: MultiMesh = corpse_mm[ci]
 	var idx: int = corpse_idx[ci]
 	corpse_idx[ci] = (idx + 1) % mm.instance_count
@@ -656,6 +794,12 @@ func hit_ray(a: Vector3, b: Vector3, dmg: float, pierce: int, ignite_hit: bool =
 	for i in n:
 		var o: Z = hits[i][1]
 		var hp_point := a + dn * float(hits[i][0])
+		if o.kind == K_SHIELD:
+			# scrap plates: sparks, reduced damage, and the bullet goes no further
+			fx.spawn("spark", hp_point, -dn * 6.0 + Vector3(0, 3, 0), 0.08, 0.02, 0.35, 9.0)
+			fx.spawn("spark", hp_point, (-dn + Vector3(rng.randf_range(-1, 1), 1, 0)) * 5.0, 0.08, 0.02, 0.3, 9.0)
+			_damage(o, dmg * T.SHIELD_BULLET_MULT * shield_mult, "bullet", a)
+			return hp_point
 		fx.blood_hit(hp_point, dn, 3)
 		if ignite_hit:
 			o.burn = T.BURN_TIME
@@ -805,7 +949,9 @@ func _compact() -> void:
 
 
 func _render() -> void:
-	var by_kind := [[], [], [], [], []]
+	var by_kind := []
+	for k in KINDS.size():
+		by_kind.append([])
 	for o in zs:
 		if by_kind[o.kind].size() < CAPS[o.kind]:
 			by_kind[o.kind].append(o)
@@ -822,6 +968,8 @@ func _render() -> void:
 				mode = 2.0 if o.pos.y > 0.4 else 1.0
 			elif o.state == ST_OVER:
 				mode = 2.0
+			elif o.state == ST_RANGED:
+				mode = 1.0
 			buf[j] = cy
 			buf[j + 1] = 0.0
 			buf[j + 2] = sy

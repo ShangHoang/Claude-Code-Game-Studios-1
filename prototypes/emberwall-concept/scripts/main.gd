@@ -55,6 +55,15 @@ var art_meter := 0
 var art_queue: Array = []  # {t, pos}
 var projectiles: Array = []
 
+# runs & meta
+var waves: Array = []        # the 20 waves of this map
+var cards := {}              # night card id -> stacks this run
+var card_offer: Array = []
+var rerolls_left := 0
+var bosses_felled := 0
+var rage_t := 0.0            # skill tree "Thịnh nộ": no overheat while > 0
+var cost_mult := 1.0
+
 # game state
 var state := "title"
 var wave := 0
@@ -93,7 +102,11 @@ func _ready() -> void:
 	audio = AUDIO.new()
 	audio.process_mode = Node.PROCESS_MODE_PAUSABLE
 	add_child(audio)
+	if args.has("map"):
+		Meta.map_index = clampi(int(args["map"]), 0, T.MAPS.size() - 1)
+	waves = Meta.build_waves()
 	world = WORLD.new()
+	world.map = Meta.map().id
 	world.process_mode = Node.PROCESS_MODE_PAUSABLE
 	world.fx = fx
 	world.audio = audio
@@ -114,6 +127,8 @@ func _ready() -> void:
 	horde.killed.connect(_on_killed)
 	horde.leaked.connect(_on_leaked)
 	horde.boulder_hit.connect(func(_p): cam_kick += 0.2)
+	horde.lanes = world.lanes
+	horde.lane_end_z = world.lane_end_z
 	turrets = TURRETS.new()
 	turrets.horde = horde
 	turrets.fx = fx
@@ -122,13 +137,21 @@ func _ready() -> void:
 	turrets.main = self
 	add_child(turrets)
 	turrets.build()
+	horde.turrets = turrets
 	_build_gun_nest()
 	_build_camera()
 	hud = HUD.new()
 	hud.process_mode = Node.PROCESS_MODE_ALWAYS
 	add_child(hud)
 	hud.start_pressed.connect(_on_start_pressed)
-	hud.restart_pressed.connect(func(): get_tree().paused = false; get_tree().reload_current_scene())
+	hud.restart_pressed.connect(func(): _go_run(Meta.map_index))
+	hud.map_chosen.connect(_go_run)
+	hud.card_pick.connect(_on_card_pick)
+	hud.card_reroll.connect(_on_card_reroll)
+	hud.tree_buy.connect(func(id: String):
+		if Meta.buy(id):
+			audio.play("build", 2.0)
+			hud.open_tree(hud.tree_back))
 	hud.repair_pressed.connect(_repair_all)
 	hud.build_pressed.connect(_on_build)
 	hud.upgrade_pressed.connect(_on_upgrade)
@@ -139,8 +162,13 @@ func _ready() -> void:
 	# title ambience: a loose crowd shambling out of the smoke
 	for i in 70:
 		horde.spawn("walker", rng.randf_range(-60, 60), rng.randf_range(-140, -60), rng.randf_range(-48, 48))
+	if Meta.screen == "run" and not args.has("wave"):
+		Meta.screen = "title"
+		_begin_play()
+		_start_wave()
 	if args.has("wave"):
 		var w := int(args["wave"])
+		_begin_play()
 		money = 3000
 		if args.has("turrets"):
 			var types := ["gatling", "mortar", "flamer", "gatling", "flamer", "flamer", "gatling", "flamer", "mortar", "gatling"]
@@ -149,10 +177,19 @@ func _ready() -> void:
 				turrets.slots[i].invested = 150
 				if args.has("up"):
 					turrets.upgrade(i)
-		_begin_play()
 		wave = w - 1
 		_start_wave()
 	hud.show_screen("title" if state == "title" else "play")
+	if args.has("menu"):
+		match String(args["menu"]):
+			"maps":
+				hud.open_maps()
+			"tree":
+				Meta.shards = maxi(Meta.shards, 60)
+				hud.open_tree("title")
+			"cards":
+				cards["fire"] = 1
+				_offer_cards()
 
 
 func _parse_args() -> void:
@@ -259,16 +296,36 @@ func _build_gun_nest() -> void:
 
 func _on_start_pressed() -> void:
 	if state == "title":
-		_begin_play()
-		_start_wave()
-	elif state == "break":
+		hud.open_maps()
+	elif state == "break" and not hud.cards_panel.visible:
 		_start_wave()
 
 
+## Start a fresh run on a map: the scene reloads so the world is rebuilt for that map.
+func _go_run(i: int) -> void:
+	Meta.map_index = i
+	Meta.screen = "run"
+	get_tree().paused = false
+	get_tree().reload_current_scene()
+
+
+## Apply the permanent skill tree to a fresh run.
 func _begin_play() -> void:
 	horde.clear_all()
+	wall.seg_max = T.SEG_HP * (1.0 + 0.1 * Meta.rank("w_hp"))
 	for i in 8:
 		wall.repair(i)
+	money = T.START_MONEY + 120 * Meta.rank("w_money")
+	lives = T.CITY_LIVES + 4 * Meta.rank("w_lives")
+	cost_mult = 1.0 - 0.08 * Meta.rank("w_cheap")
+	hud.cost_mult = cost_mult
+	grenades = gl_max()
+	if Meta.rank("w_fort") > 0:
+		for i in [3, 6]:
+			turrets.build_turret(i, "gatling")
+			turrets.upgrade(i)
+			turrets.slots[i].invested = 0
+	horde.moat_mult = 1.0 + 0.15 * Meta.rank("t_napalm")
 	state = "break"
 	hud.show_screen("play")
 
@@ -276,8 +333,11 @@ func _begin_play() -> void:
 func _start_wave() -> void:
 	wave += 1
 	state = "wave"
-	var w: Dictionary = T.WAVES[wave - 1]
-	horde.hp_mult = 1.0 + T.HP_PER_WAVE * float(wave - 1)
+	var w: Dictionary = waves[wave - 1]
+	horde.hp_mult = (1.0 + T.HP_PER_WAVE * float(wave - 1)) * float(Meta.map().hp)
+	hud.close_cards()
+	art_meter = maxi(art_meter, int(art_need() * 0.35 * Meta.rank("f_art")))
+	rage_t = 8.0 if Meta.rank("f_rage") > 0 else 0.0
 	groups = []
 	wave_total = 0
 	wave_spawned = 0
@@ -293,28 +353,33 @@ func _start_wave() -> void:
 	var col := Color(1.0, 0.25, 0.12) if w.has("boss") else Color(1.0, 0.6, 0.25)
 	hud.banner("ĐỢT %d — %s" % [wave, w.name], w.sub, col, 4.5)
 	audio.play("horn", -2.0)
-	if wave == 4 or wave == 7:
+	if wave in [4, 8, 12, 16]:
 		world.spawn_barrels()
 	if w.has("boss"):
 		audio.play("roar", 0.0)
 
 
 func _end_wave() -> void:
-	if wave >= T.WAVES.size():
+	if wave >= waves.size():
 		_win()
 		return
 	state = "break"
 	break_t = T.BREAK_TIME
-	var bonus := 100 + 25 * wave
+	var bonus := int((100 + 25 * wave) * (1.0 + 0.15 * Meta.rank("t_bonus")))
+	if waves[wave - 1].has("boss"):
+		hud.banner("NỬA ĐÊM", "Colossus đã ngã. Còn %d đợt tới bình minh." % (waves.size() - wave), Color(1.0, 0.8, 0.45), 4.0)
 	money += bonus
 	hud.banner("ĐÃ GIỮ ĐƯỢC ĐỢT %d" % wave, "+$%d tiền thưởng  ·  xây turret, sửa tường" % bonus, Color(0.6, 1.0, 0.5), 3.5)
 	turrets.show_markers(true)
 	grenades = gl_max()
+	rerolls_left = Meta.rank("t_reroll")
+	_offer_cards()
 
 
 func _win() -> void:
 	state = "won"
 	world.dawn_target = 1.0
+	Meta.finish_run(waves.size(), bosses_felled, true)
 	hud.banner("BÌNH MINH", "", Color(1.0, 0.8, 0.45), 4.0)
 	await get_tree().create_timer(4.0).timeout
 	hud.show_screen("end", true, _stats())
@@ -323,12 +388,86 @@ func _win() -> void:
 
 func _lose() -> void:
 	state = "lost"
+	Meta.finish_run(maxi(wave - 1, 0), bosses_felled, false)
 	hud.show_screen("end", false, _stats())
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
 func _stats() -> String:
-	return "Đợt: %d/%d   ·   Hạ gục: %d   ·   Thời gian: %d:%02d   ·   Đoạn tường sập: %d" % [wave, T.WAVES.size(), kills, int(total_time) / 60, int(total_time) % 60, walls_lost]
+	var r: Dictionary = Meta.last_result
+	var s := "%s   ·   Đợt: %d/%d   ·   Hạ gục: %d   ·   Thời gian: %d:%02d   ·   Đoạn tường sập: %d" % [Meta.map().name, wave, waves.size(), kills, int(total_time) / 60, int(total_time) % 60, walls_lost]
+	s += "\n+%d TRO HỒNG  (tổng %d) — tiêu ở Cây kỹ năng" % [int(r.get("earned", 0)), Meta.shards]
+	if r.get("unlocked_new", false):
+		s += "\nĐÃ MỞ KHÓA MÀN MỚI: %s" % T.MAPS[Meta.map_index + 1].name
+	return s
+
+
+# ------------------------------------------------------------------ night cards
+
+func card(id: String) -> int:
+	return cards.get(id, 0)
+
+
+func _offer_cards() -> void:
+	var pool := []
+	for id in T.CARDS:
+		var d: Dictionary = T.CARDS[id]
+		if card(id) >= d.max:
+			continue
+		var weight := 1.0
+		if d.rare:
+			weight = 0.35 * (2.0 if Meta.rank("t_rare") > 0 else 1.0)
+		pool.append([id, weight])
+	card_offer = []
+	var n := 3 + Meta.rank("t_eye")
+	while card_offer.size() < n and not pool.is_empty():
+		var total := 0.0
+		for e in pool:
+			total += e[1]
+		var r := rng.randf() * total
+		for k in pool.size():
+			r -= pool[k][1]
+			if r <= 0.0:
+				card_offer.append(pool[k][0])
+				pool.remove_at(k)
+				break
+	hud.open_cards(card_offer, cards, rerolls_left)
+	if autofire and not card_offer.is_empty():
+		get_tree().create_timer(3.0).timeout.connect(func(): if hud.cards_panel.visible: _on_card_pick(card_offer[0]))  # test bot
+
+
+func _on_card_reroll() -> void:
+	if rerolls_left <= 0:
+		return
+	rerolls_left -= 1
+	_offer_cards()
+
+
+func _on_card_pick(id: String) -> void:
+	cards[id] = card(id) + 1
+	hud.close_cards()
+	audio.play("coin", -2.0)
+	hud.popup(T.CARDS[id].name.to_upper(), Color(1.0, 0.8, 0.4), 34)
+	match id:
+		"tur_rate":
+			turrets.rate_mult = 1.0 + 0.15 * card(id)
+		"tur_dmg":
+			turrets.dmg_mult = 1.0 + 0.15 * card(id)
+		"tur_armor":
+			horde.stun_mult = maxf(1.0 - 0.4 * card(id), 0.2)
+		"wall":
+			wall.seg_max *= 1.15
+			for i in 8:
+				if not wall.segs[i].collapsed:
+					wall.repair(i)
+		"cash":
+			money += 300
+		"burn":
+			horde.burn_mult = 1.0 + 0.5 * card(id)
+		"mortar":
+			turrets.mortar_extra = card(id)
+		"breaker":
+			horde.shield_mult = 1.0 / T.SHIELD_BULLET_MULT
 
 
 # ------------------------------------------------------------------ frame
@@ -397,7 +536,8 @@ func _process_inner(dt: float) -> void:
 	if horde.blast_kills > 0:
 		horde.blast_kills = 0
 	if state == "break":
-		break_t -= dt
+		if not hud.cards_panel.visible:
+			break_t -= dt
 		hud.set_break(true, break_t, wall.total_repair_cost(), money)
 		if break_t <= 0.0:
 			_start_wave()
@@ -408,8 +548,8 @@ func _process_inner(dt: float) -> void:
 func _push_hud() -> void:
 	var wf := []
 	for s in wall.segs:
-		wf.append(0.0 if s.collapsed else s.hp / T.SEG_HP)
-	var w: Dictionary = T.WAVES[maxi(wave - 1, 0)]
+		wf.append(0.0 if s.collapsed else s.hp / wall.seg_max)
+	var w: Dictionary = waves[clampi(wave - 1, 0, waves.size() - 1)]
 	hud.st = {
 		"wave": maxi(wave, 1), "wave_name": w.name, "wave_total": wave_total, "wave_left": wave_total - wave_spawned + horde.alive_count() if state == "wave" else 0,
 		"alive": horde.alive_count(), "money": money, "kills": kills, "lives": lives,
@@ -417,6 +557,7 @@ func _push_hud() -> void:
 		"moat_frac": 1.0 - moat_cd / moat_cooldown(), "art_frac": float(art_meter) / art_need(), "gl_max": gl_max(),
 		"wall": wf, "pile": horde.seg_pile, "boss_frac": (horde.boss.hp / horde.boss.max_hp) if horde.boss else -1.0,
 		"aiming": state == "wave" or state == "break", "lives_flash": lives_flash, "paused": paused,
+		"wave_count": waves.size(), "map_name": Meta.map().name, "cards": cards.values().reduce(func(a, b): return a + b, 0),
 	}
 	_screen_marks()
 
@@ -482,6 +623,10 @@ func _spawn_from_group(g: Dictionary) -> void:
 		var sp: float = g.get("spread", 6.0)
 		x = g.focus + rng.randf_range(-sp, sp) * 2.0
 		tx = g.focus + rng.randf_range(-sp, sp)
+	elif not world.lanes.is_empty():
+		var lane: float = world.lanes[rng.randi() % world.lanes.size()]
+		x = lane + rng.randf_range(-4, 4)
+		tx = clampf(lane * 1.3 + rng.randf_range(-12, 12), -51, 51)
 	else:
 		x = rng.randf_range(-T.SPAWN_X, T.SPAWN_X)
 		tx = clampf(x * 0.7 + rng.randf_range(-10, 10), -51, 51)
@@ -490,7 +635,15 @@ func _spawn_from_group(g: Dictionary) -> void:
 		hud.banner("COLOSSUS", "Hạ nó trước khi nó xé nát bức tường.", Color(1.0, 0.2, 0.1), 4.0)
 		audio.play("roar", 2.0)
 		fx.shake = 1.0
-	horde.spawn(kind, x, z, tx)
+	var lead = horde.spawn(kind, x, z, tx)
+	if kind == "shield" and lead != null:
+		# the meat shield walks point: a clump of walkers hides behind it at its pace
+		for k in T.SHIELD_ESCORT:
+			var e = horde.spawn("walker", x + rng.randf_range(-1.6, 1.6), z - rng.randf_range(2.0, 8.0), tx + rng.randf_range(-1.2, 1.2))
+			if e != null:
+				e.speed = lead.speed
+				if lead.lane_x != INF:
+					e.lane_x = lead.lane_x + rng.randf_range(-1.2, 1.2)
 
 
 # ------------------------------------------------------------------ player weapons
@@ -550,7 +703,7 @@ func _update_gun(dt: float) -> void:
 	if state != "wave" and state != "break":
 		firing = false
 	if firing and overheated <= 0.0:
-		fire_acc += dt * T.MG_RPS * (1.0 + T.ARMORY.mg_rate.per * uplv("mg_rate"))
+		fire_acc += dt * T.MG_RPS * (1.0 + T.ARMORY.mg_rate.per * uplv("mg_rate") + 0.25 * card("overdrive"))
 		while fire_acc >= 1.0:
 			fire_acc -= 1.0
 			_mg_shot()
@@ -574,7 +727,11 @@ func _mg_shot() -> void:
 	var far := m + dir * 220.0
 	if dir.y < -0.001:
 		far = m + dir * minf(-m.y / dir.y, 220.0)
-	var end: Vector3 = horde.hit_ray(m, far, mg_damage(), T.MG_PIERCE + uplv("mg_pierce"))
+	var dmg := mg_damage()
+	if card("crit") > 0 and rng.randf() < 0.1 * card("crit"):
+		dmg *= 3.0
+	var ign := rng.randf() < 0.12 * card("fire") + 0.05 * Meta.rank("f_fire")
+	var end: Vector3 = horde.hit_ray(m, far, dmg, T.MG_PIERCE + uplv("mg_pierce") + card("pierce"), ign)
 	fx.tracer(m, end, 0.22, 210.0, 12.0)
 	fx.muzzle(m, dir, 1.0)
 	if not aim_locked:
@@ -591,7 +748,8 @@ func _mg_shot() -> void:
 			_prop_explode(p)
 	fx.spawn("brass", m - dir * 2.2 + Vector3(0.2, 0, 0), Vector3(rng.randf_range(2, 4), rng.randf_range(2, 4), rng.randf_range(0, 2)), 0.1, 0.1, 1.0, 14.0)
 	gun_light.light_energy = 6.0
-	heat = minf(heat + T.MG_HEAT_PER_SHOT * (1.0 - T.ARMORY.mg_cool.per * uplv("mg_cool")), 1.0)
+	if rage_t <= 0.0:
+		heat = minf(heat + T.MG_HEAT_PER_SHOT * (1.0 - T.ARMORY.mg_cool.per * uplv("mg_cool")) * (1.0 + 0.15 * card("overdrive")), 1.0)
 	cam_kick = minf(cam_kick + 0.05, 0.4)
 	fx.shake = minf(fx.shake + 0.02, 0.5)
 	audio.play("mg", -6.0, 0.08)
@@ -655,9 +813,20 @@ func _explode(pos: Vector3, radius: float, dmg: float, big: float, kind: String)
 		_prop_explode(p)
 	audio.play("explosion" if big >= 1.0 else "explosion_small", -2.0 if kind != "mortar" else -6.0, 0.15)
 	_multi_kill(k)
+	if kind == "grenade" and card("cluster") > 0:
+		for b in 4 * card("cluster"):
+			var a := rng.randf() * TAU
+			var v := Vector3(cos(a) * rng.randf_range(4, 8), rng.randf_range(5, 8), sin(a) * rng.randf_range(4, 8))
+			_launch(pos + Vector3(0, 0.5, 0), v, dmg * 0.35, radius * 0.55, "bomblet")
 
 
 func _prop_explode(p: Dictionary) -> void:
+	if p.kind == "station":
+		_station_explode(p)
+		return
+	if p.kind == "slide":
+		_rockslide(p)
+		return
 	var big := 1.5 if p.kind == "barrels" else 2.4
 	var r := 8.0 if p.kind == "barrels" else 13.0
 	var pos: Vector3 = p.pos
@@ -670,6 +839,40 @@ func _prop_explode(p: Dictionary) -> void:
 	if p.kind == "truck":
 		hud.popup("XE BỒN NỔ!", Color(1.0, 0.5, 0.15), 44)
 	_multi_kill(k)
+
+
+func _station_explode(p: Dictionary) -> void:
+	var pos: Vector3 = p.pos
+	for k in 6:
+		fx.explosion(pos + Vector3(rng.randf_range(-6, 6), rng.randf_range(0.5, 5), rng.randf_range(-6, 6)), 7.0, 2.4)
+	var k: int = horde.blast(pos, 18.0, 900.0, 0.0, true)
+	horde.fire_zones.append({"pos": pos, "r": 12.0, "t": 18.0})
+	audio.play("explosion", 4.0, 0.05)
+	audio.play("explosion", 0.0, 0.2)
+	fx.shake = 2.0
+	hud.popup("TRẠM XĂNG NỔ!", Color(1.0, 0.45, 0.1), 52)
+	_multi_kill(k)
+
+
+func _rockslide(p: Dictionary) -> void:
+	var pos: Vector3 = p.pos
+	var side: float = signf(p.get("side", 1.0))
+	var hw: float = world.canyon_half(pos.z)
+	fx.explosion(pos + Vector3(0, 2, 0), 3.0, 1.2)
+	audio.play("explosion", 2.0, 0.1)
+	audio.play("crumble", 4.0, 0.1)
+	hud.popup("ĐÁ LỞ!", Color(0.95, 0.75, 0.45), 50)
+	fx.shake = 1.6
+	for i in 8:
+		var f := float(i) / 7.0
+		var at := Vector3(side * hw * (1.0 - 2.0 * f), 0.5, pos.z + rng.randf_range(-3, 3))
+		get_tree().create_timer(0.15 + 0.12 * i).timeout.connect(func():
+			var kk: int = horde.blast(at, 5.0, 900.0, 0.0, false, "blast")
+			fx.bricks(at + Vector3(0, 3, 0), 8, Vector3(-side, -0.5, 0), 1.6)
+			for d in 6:
+				fx.spawn("dust", at + Vector3(rng.randf_range(-3, 3), rng.randf_range(0.5, 3), rng.randf_range(-3, 3)), Vector3(rng.randf_range(-3, 3), rng.randf_range(1, 4), rng.randf_range(-3, 3)), 3.0, 8.0, rng.randf_range(2.5, 4.5), 0.2)
+			audio.play("crumble", 0.0, 0.2)
+			_multi_kill(kk))
 
 
 func _multi_kill(k: int) -> void:
@@ -685,7 +888,7 @@ func _fire_moat() -> void:
 	if moat_cd > 0.0 or (state != "wave" and state != "break"):
 		return
 	moat_cd = moat_cooldown()
-	moat_t = T.MOAT_DURATION
+	moat_t = T.MOAT_DURATION + 3.0 * card("moat")
 	audio.play("ignite", 2.0)
 	audio.play("explosion", -4.0)
 	hud.popup("HÀO LỬA!", Color(1.0, 0.5, 0.1), 44)
@@ -737,6 +940,13 @@ func _update_abilities(dt: float) -> void:
 				gl_regen = 0.0
 				grenades += 1
 	moat_cd = maxf(moat_cd - dt, 0.0)
+	if state == "wave":
+		rage_t = maxf(rage_t - dt, 0.0)
+		if card("regen") > 0:
+			for i in wall.segs.size():
+				var sg = wall.segs[i]
+				if not sg.collapsed and sg.hp < wall.seg_max:
+					sg.hp = minf(sg.hp + 3.0 * card("regen") * dt, wall.seg_max)
 	if moat_t > 0.0:
 		moat_t -= dt
 	horde.moat_on = moat_t > 0.0
@@ -758,8 +968,11 @@ func _on_killed(kind: String, pos: Vector3, cause: String) -> void:
 	if cause == "self":
 		return
 	var d: Dictionary = T.ZOMBIES[kind]
-	money += int(d.money)
+	money += int(d.money * (1.0 + 0.2 * card("harvest")))
 	kills += 1
+	if card("boom") > 0 and kind != "bloater" and rng.randf() < 0.06 * card("boom"):
+		horde.pending_blasts.append({"pos": pos, "r": 3.5, "dmg": 140.0, "wall": 0.0})
+		fx.explosion(pos + Vector3(0, 0.8, 0), 2.0, 0.5)
 	if state == "wave":
 		var was_full := art_meter >= art_need()
 		art_meter = mini(art_meter + (5 if kind == "brute" else 1), art_need())
@@ -773,6 +986,7 @@ func _on_killed(kind: String, pos: Vector3, cause: String) -> void:
 	if kills % 250 == 0:
 		hud.popup("%d HẠ GỤC" % kills, Color(1.0, 0.85, 0.4), 40)
 	if kind == "colossus":
+		bosses_felled += 1
 		hud.banner("COLOSSUS ĐÃ NGÃ", "", Color(1.0, 0.75, 0.3), 3.0)
 		fx.shake = 1.8
 		audio.play("explosion", 4.0)
@@ -819,7 +1033,7 @@ func _repair_all() -> void:
 
 
 func _on_build(slot: int, type: String) -> void:
-	var cost: int = T.TURRETS[type].cost[0]
+	var cost: int = int(T.TURRETS[type].cost[0] * cost_mult)
 	if money < cost:
 		return
 	money -= cost
@@ -830,7 +1044,7 @@ func _on_build(slot: int, type: String) -> void:
 
 func _on_upgrade(slot: int) -> void:
 	var s = turrets.slots[slot]
-	var cost: int = T.TURRETS[s.type].cost[s.level]
+	var cost: int = int(T.TURRETS[s.type].cost[s.level] * cost_mult)
 	if money < cost:
 		return
 	money -= cost
@@ -853,19 +1067,19 @@ func uplv(id: String) -> int:
 
 
 func mg_damage() -> float:
-	return T.MG_DAMAGE * (1.0 + T.ARMORY.mg_dmg.per * uplv("mg_dmg"))
+	return T.MG_DAMAGE * (1.0 + T.ARMORY.mg_dmg.per * uplv("mg_dmg")) * (1.0 + 0.08 * Meta.rank("f_dmg"))
 
 
 func gl_max() -> int:
-	return T.GL_MAX + uplv("gl_ammo")
+	return T.GL_MAX + uplv("gl_ammo") + Meta.rank("f_gl")
 
 
 func moat_cooldown() -> float:
-	return T.MOAT_COOLDOWN * (1.0 - 0.1 * uplv("moat"))
+	return T.MOAT_COOLDOWN * (1.0 - 0.1 * uplv("moat")) * (1.0 - 0.1 * Meta.rank("t_napalm"))
 
 
 func art_need() -> int:
-	return int(T.STREAK_FOR_ARTILLERY * (1.0 - 0.1 * uplv("art")))
+	return maxi(int(T.STREAK_FOR_ARTILLERY * (1.0 - 0.1 * uplv("art")) * (1.0 - 0.2 * card("art"))), 8)
 
 
 func art_shells() -> int:
@@ -969,7 +1183,7 @@ func _test_hooks(dt: float) -> void:
 	var tt: float = Time.get_ticks_msec() / 1000.0
 	if args.has("dawn") and tt > float(args["dawn"]) and state == "wave":
 		horde.clear_all()
-		wave = T.WAVES.size()
+		wave = waves.size()
 		_win()
 	if args.has("armory") and state == "break" and not hud.armory_panel.visible:
 		up = {"mg_dmg": 2, "mg_rate": 1, "gl_ammo": 4, "art": 1}

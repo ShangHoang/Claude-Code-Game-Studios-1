@@ -29,7 +29,7 @@ static func _jit(col: Color, rng: RandomNumberGenerator, amt: float = 0.08) -> C
 	return Color(col.r * k, col.g * k, col.b * k)
 
 
-## kind: "walker", "runner", "brute", "bloater", "colossus"
+## kind: "walker", "runner", "brute", "bloater", "colossus", "shield", "thrower", "spitter", "leaper"
 static func zombie(kind: String) -> ArrayMesh:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(kind)
@@ -53,6 +53,21 @@ static func zombie(kind: String) -> ArrayMesh:
 	elif kind == "bloater":
 		skin = Color(0.45, 0.50, 0.30)
 		shirt = Color(0.42, 0.40, 0.30)
+	elif kind == "shield":
+		w = 1.45
+		skin = Color(0.47, 0.42, 0.36)
+		shirt = Color(0.30, 0.27, 0.22)
+	elif kind == "thrower":
+		w = 1.1
+		skin = Color(0.38, 0.40, 0.36)
+		shirt = Color(0.28, 0.24, 0.20)
+	elif kind == "spitter":
+		skin = Color(0.36, 0.48, 0.30)
+		shirt = Color(0.24, 0.30, 0.22)
+	elif kind == "leaper":
+		w = 0.75
+		skin = Color(0.42, 0.38, 0.40)
+		shirt = Color(0.16, 0.14, 0.15)
 	# legs
 	for side in [-1.0, 1.0]:
 		var part := 3.0 if side < 0.0 else 4.0
@@ -108,6 +123,46 @@ static func zombie(kind: String) -> ArrayMesh:
 			var px := rng.randf_range(-0.28, 0.28)
 			var py := rng.randf_range(0.95, 1.45)
 			add_box(st, Vector3(px, py, -0.355 + absf(px) * 0.1), Vector3(0.08, 0.08, 0.04), Color(0.7, 0.95, 0.3), 0.0, 2.0)
+	if kind == "shield":
+		# a fat body with scrap plates strapped to the front: bullets stop here
+		var fat := Color(0.50, 0.45, 0.38)
+		add_box(st, Vector3(0, 1.15, -0.1), Vector3(0.75, 0.6, 0.5), fat)
+		add_box(st, Vector3(0, 1.2, 0.08), Vector3(0.8, 0.65, 0.45), fat)
+		var plate := Color(0.33, 0.33, 0.31)
+		var rust := Color(0.42, 0.22, 0.10)
+		add_box(st, Vector3(0, 1.15, -0.42), Vector3(0.95, 0.9, 0.07), plate)                  # chest door
+		add_box(st, Vector3(0.02, 0.55, -0.36), Vector3(0.8, 0.45, 0.06), rust)                 # skirt plate
+		add_box(st, Vector3(-0.05, 1.72, -0.3), Vector3(0.36, 0.3, 0.06), plate)               # face plate
+		add_box(st, Vector3(0, 1.62, -0.36), Vector3(0.3, 0.04, 0.03), Color(1.0, 0.6, 0.2), 0.0, 1.0)  # eye slit glow
+		for i in 6:
+			add_box(st, Vector3(-0.36 + i * 0.145, 1.52, -0.47), Vector3(0.04, 0.04, 0.03), Color(0.6, 0.58, 0.5))  # rivets
+			add_box(st, Vector3(-0.36 + i * 0.145, 0.78, -0.47), Vector3(0.04, 0.04, 0.03), Color(0.6, 0.58, 0.5))
+		for side in [-1.0, 1.0]:
+			var part := 1.0 if side < 0.0 else 2.0
+			add_box(st, Vector3(side * 0.5, 1.1, -0.2), Vector3(0.25, 0.6, 0.25), fat, part)   # fat arms gripping the plate
+	if kind == "thrower":
+		for side in [-1.0, 1.0]:
+			var part := 1.0 if side < 0.0 else 2.0
+			var sx: float = side * 0.34
+			add_box(st, Vector3(sx, 0.6, -0.02), Vector3(0.13, 0.4, 0.14), skin, part)          # very long forearms
+			add_box(st, Vector3(sx, 0.38, -0.03), Vector3(0.16, 0.12, 0.17), skin_dark, part)
+		add_box(st, Vector3(0.34, 0.2, -0.05), Vector3(0.42, 0.36, 0.4), Color(0.36, 0.34, 0.31), 2.0)  # rock in hand
+		add_box(st, Vector3(0, 1.5, 0.12), Vector3(0.5, 0.25, 0.3), skin_dark)                  # hunched back
+	if kind == "spitter":
+		var sac := Color(0.55, 0.9, 0.25)
+		add_box(st, Vector3(-0.1, 1.5, -0.12), Vector3(0.16, 0.16, 0.16), sac, 0.0, 2.0)        # glowing throat sacs
+		add_box(st, Vector3(0.1, 1.48, -0.12), Vector3(0.15, 0.15, 0.15), sac, 0.0, 2.0)
+		add_box(st, Vector3(0, 1.58, -0.22), Vector3(0.16, 0.08, 0.06), sac, 0.0, 2.0)          # dripping mouth
+		for i in 4:
+			add_box(st, Vector3(-0.15 + i * 0.1, 1.3 - i * 0.04, -0.15), Vector3(0.06, 0.06, 0.04), sac, 0.0, 2.0)
+	if kind == "leaper":
+		var bone2 := Color(0.8, 0.76, 0.66)
+		for i in 5:
+			add_box(st, Vector3(0, 1.2 + i * 0.12, 0.17), Vector3(0.05, 0.05, 0.16 + i * 0.03), bone2)  # spine spikes
+		for side in [-1.0, 1.0]:
+			var part := 1.0 if side < 0.0 else 2.0
+			add_box(st, Vector3(side * 0.24, 0.66, -0.07), Vector3(0.05, 0.16, 0.05), bone2, part)  # long claws
+			add_box(st, Vector3(side * 0.12, 0.05, -0.18), Vector3(0.1, 0.06, 0.14), bone2, 3.0 if side < 0.0 else 4.0)
 	st.index()
 	return st.commit()
 

@@ -24,6 +24,11 @@ var mat_brass: StandardMaterial3D
 var mat_glow: StandardMaterial3D
 
 
+var rate_mult := 1.0   # cards: all turrets fire faster
+var dmg_mult := 1.0
+var mortar_extra := 0
+
+
 func build() -> void:
 	rng.randomize()
 	mat_metal = M.mat(Color(0.32, 0.34, 0.33), 0.45, 0.7)
@@ -51,7 +56,7 @@ func build() -> void:
 		marker.position = Vector3(0, 0.1, 0)
 		root.add_child(marker)
 		slots.append({"x": x, "root": root, "marker": marker, "type": "", "level": 0, "node": null, "head": null, "barrel": null,
-			"cd": 0.0, "spin": 0.0, "disabled": false, "seg": wall.seg_at_x(x), "aim": Vector3(x, 0, -30), "firing": false, "invested": 0})
+			"cd": 0.0, "spin": 0.0, "disabled": false, "seg": wall.seg_at_x(x), "aim": Vector3(x, 0, -30), "firing": false, "invested": 0, "stun": 0.0})
 
 
 func show_markers(on: bool) -> void:
@@ -157,6 +162,15 @@ func _make_model(i: int) -> void:
 				M.part(head, M.cyl(0.14, 0.6, 8), mat_brass, Vector3(-0.8 + k * 0.3, 0.1, 0.6))
 
 
+## Knock a turret out for a while (rock hit, acid). It smokes and sparks until it recovers.
+func stun(i: int, secs: float) -> void:
+	var s = slots[i]
+	if s.type == "":
+		return
+	s.stun = maxf(s.stun, secs)
+	fx.explosion(s.root.global_position + Vector3(0, 1.2, 0), 1.2, 0.3)
+
+
 func set_disabled_for_segment(seg: int, disabled: bool) -> void:
 	for s in slots:
 		if s.seg == seg:
@@ -176,8 +190,15 @@ func update(dt: float) -> void:
 		var d: Dictionary = T.TURRETS[s.type]
 		var lv: int = s.level - 1
 		var base: Vector3 = s.root.global_position + Vector3(0, 1.3, 0)
-		s.cd -= dt
 		s.firing = false
+		if s.stun > 0.0:
+			s.stun -= dt
+			if rng.randf() < dt * 8.0:
+				fx.spawn("smoke", base, Vector3(rng.randf_range(-0.5, 0.5), 2.0, 0), 0.4, 1.6, 1.5, -0.3)
+			if rng.randf() < dt * 6.0:
+				fx.spawn("spark", base, Vector3(rng.randf_range(-3, 3), rng.randf_range(2, 5), rng.randf_range(-3, 3)), 0.1, 0.02, 0.4, 9.0)
+			continue
+		s.cd -= dt * rate_mult
 		match s.type:
 			"gatling":
 				var tgt = horde.nearest(base, d.range[lv])
@@ -192,7 +213,7 @@ func update(dt: float) -> void:
 						var dirv := (aimp - muzzle).normalized()
 						dirv = (dirv + Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)) * 0.025).normalized()
 						var far := _ground_hit(muzzle, dirv)
-						var end: Vector3 = horde.hit_ray(muzzle, far, d.damage[lv], d.pierce[lv])
+						var end: Vector3 = horde.hit_ray(muzzle, far, d.damage[lv] * dmg_mult, d.pierce[lv])
 						fx.tracer(muzzle, end, 0.16, 200.0, 8.0)
 						fx.muzzle(muzzle, dirv, 0.6)
 						if end.is_equal_approx(far):
@@ -225,7 +246,7 @@ func update(dt: float) -> void:
 						fx.spawn("smoke", aimp + Vector3(0, 1.5, 0), Vector3(0, 2.5, 0), 1.0, 4.0, 2.5, -0.3)
 					if s.cd <= 0.0:
 						s.cd = 0.1
-						horde.cone(base, aimp - base, d.range[lv], cos(deg_to_rad(d.cone_deg[lv])), d.dps[lv] * 0.1)
+						horde.cone(base, aimp - base, d.range[lv], cos(deg_to_rad(d.cone_deg[lv])), d.dps[lv] * 0.1 * dmg_mult)
 					if rng.randf() < 0.25:
 						fx.flash(aimp + Vector3(0, 1.5, 0), Color(1.0, 0.5, 0.15), 5.0, 12.0, 0.15)
 			"mortar":
@@ -234,10 +255,10 @@ func update(dt: float) -> void:
 					if p != Vector3.INF:
 						s.cd = d.reload[lv]
 						_aim(s, p, 1.0, 100.0)
-						for k in d.shells[lv]:
+						for k in d.shells[lv] + mortar_extra:
 							var tp := p + Vector3(rng.randf_range(-3, 3), 0, rng.randf_range(-3, 3)) * float(k)
 							var mz: Vector3 = s.barrel.global_position + Vector3(0, 2.0, -0.6)
-							main.launch_shell(mz, tp, d.damage[lv], d.radius[lv], 2.2 + float(k) * 0.25)
+							main.launch_shell(mz, tp, d.damage[lv] * dmg_mult, d.radius[lv], 2.2 + float(k) * 0.25)
 							fx.muzzle(mz, Vector3(0, 1, -0.4).normalized(), 1.6)
 							fx.flash(mz, Color(1.0, 0.6, 0.25), 6.0, 10.0, 0.15)
 						if audio:

@@ -16,6 +16,7 @@ const BLOCK_W := 2.0
 const BLOCK_H := 1.4
 const SEG_CENTERS := [-46.0, -34.0, -22.0, -10.0, 10.0, 22.0, 34.0, 46.0]
 
+var seg_max: float = T.SEG_HP  # max HP of one segment (raised by the skill tree and cards)
 var fx  # fx.gd
 var audio
 var segs: Array = []   # {x, hp, collapsed, blocks:[{i, tr, shown}], order:[], shown_count, body}
@@ -29,7 +30,7 @@ func build() -> void:
 	var trs := []
 	for si in SEG_CENTERS.size():
 		var cx: float = SEG_CENTERS[si]
-		var seg := {"x": cx, "hp": T.SEG_HP, "collapsed": false, "blocks": [], "order": [], "shown": 0, "body": null, "crack_t": 0.0}
+		var seg := {"x": cx, "hp": seg_max, "collapsed": false, "blocks": [], "order": [], "shown": 0, "body": null, "crack_t": 0.0}
 		var nx := int(SEG_W / BLOCK_W)
 		var ny := int(T.WALL_HEIGHT / BLOCK_H)
 		for yy in ny:
@@ -174,7 +175,7 @@ func damage(i: int, amount: float, at: Vector3 = Vector3.INF) -> void:
 
 func _update_blocks(i: int, at: Vector3) -> void:
 	var s = segs[i]
-	var want := int(ceil(s.order.size() * (s.hp / T.SEG_HP)))
+	var want := int(ceil(s.order.size() * (s.hp / seg_max)))
 	while s.shown > want:
 		s.shown -= 1
 		var b = s.blocks[s.order[s.shown]]
@@ -207,7 +208,7 @@ func _collapse(i: int) -> void:
 
 func repair(i: int) -> void:
 	var s = segs[i]
-	s.hp = T.SEG_HP
+	s.hp = seg_max
 	s.collapsed = false
 	s.body.get_child(0).disabled = false
 	for b in s.blocks:
@@ -217,7 +218,7 @@ func repair(i: int) -> void:
 
 func repair_cost(i: int) -> int:
 	var s = segs[i]
-	var c: float = (T.SEG_HP - s.hp) * T.REPAIR_COST_PER_HP
+	var c: float = (seg_max - s.hp) * T.REPAIR_COST_PER_HP
 	if s.collapsed:
 		c += T.REBUILD_EXTRA
 	return int(ceil(c))
@@ -236,7 +237,7 @@ func most_damaged() -> int:
 	for i in segs.size():
 		var s = segs[i]
 		var v: float = -1.0 if s.collapsed else s.hp
-		if v < lo and v < T.SEG_HP:
+		if v < lo and v < seg_max:
 			lo = v
 			best = i
 	return best

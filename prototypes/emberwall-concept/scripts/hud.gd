@@ -13,6 +13,12 @@ signal repair_pressed
 signal start_pressed
 signal restart_pressed
 signal armory_buy(id: String)
+signal map_chosen(index: int)
+signal card_pick(id: String)
+signal card_reroll
+signal tree_buy(id: String)
+signal to_maps
+signal to_tree
 signal armory_toggle
 
 class Overlay extends Control:
@@ -50,6 +56,19 @@ var build_title: Label
 var build_slot := -1
 var start_screen_btn: Button
 var restart_btn: Button
+var cost_mult := 1.0  # turret price multiplier from the skill tree
+var tree_btn: Button
+var end_tree_btn: Button
+var end_maps_btn: Button
+var maps_panel: PanelContainer
+var maps_box: VBoxContainer
+var tree_panel: Control
+var tree_shards: Label
+var tree_back := "title"   # screen to go back to from the tree
+var cards_panel: PanelContainer
+var cards_row: HBoxContainer
+var cards_reroll: Button
+var cards_title: Label
 var armory_btn: Button
 var armory_panel: PanelContainer
 var armory_grid: GridContainer
@@ -67,13 +86,27 @@ func _ready() -> void:
 	_make_break_panel()
 	_make_build_panel()
 	_make_armory_panel()
-	start_screen_btn = _btn("BẮT ĐẦU ĐÊM", 30)
+	start_screen_btn = _btn("BẮT ĐẦU", 30)
 	start_screen_btn.pressed.connect(func(): start_pressed.emit())
 	add_child(start_screen_btn)
-	restart_btn = _btn("CHƠI LẠI ĐÊM NAY", 26)
+	restart_btn = _btn("CHƠI LẠI MÀN NÀY", 24)
 	restart_btn.pressed.connect(func(): restart_pressed.emit())
 	restart_btn.visible = false
 	add_child(restart_btn)
+	tree_btn = _btn("CÂY KỸ NĂNG", 22)
+	tree_btn.pressed.connect(func(): open_tree("title"))
+	add_child(tree_btn)
+	end_tree_btn = _btn("CÂY KỸ NĂNG", 24)
+	end_tree_btn.pressed.connect(func(): open_tree("end"))
+	end_tree_btn.visible = false
+	add_child(end_tree_btn)
+	end_maps_btn = _btn("CHỌN MÀN", 24)
+	end_maps_btn.pressed.connect(func(): open_maps())
+	end_maps_btn.visible = false
+	add_child(end_maps_btn)
+	_make_maps_panel()
+	_make_tree_panel()
+	_make_cards_panel()
 
 
 func _style(col: Color, border: Color) -> StyleBoxFlat:
@@ -224,7 +257,7 @@ func open_build(slot: int, screen_pos: Vector2, s: Dictionary, money: int) -> vo
 		title.text = "XÂY TURRET"
 		for type in ["gatling", "flamer", "mortar"]:
 			var d: Dictionary = T.TURRETS[type]
-			var cost: int = d.cost[0]
+			var cost: int = int(d.cost[0] * cost_mult)
 			var b := _btn("%s  —  $%d\n%s" % [d.name, cost, d.desc], 16)
 			b.disabled = money < cost
 			b.alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -234,7 +267,7 @@ func open_build(slot: int, screen_pos: Vector2, s: Dictionary, money: int) -> vo
 		var d: Dictionary = T.TURRETS[s.type]
 		title.text = "%s  —  CẤP %d" % [d.name, s.level]
 		if s.level < d.cost.size():
-			var cost: int = d.cost[s.level]
+			var cost: int = int(d.cost[s.level] * cost_mult)
 			var b := _btn("NÂNG CẤP lên %d  —  $%d" % [s.level + 1, cost], 16)
 			b.disabled = money < cost
 			b.pressed.connect(func(): upgrade_pressed.emit(slot))
@@ -265,14 +298,14 @@ func close_build() -> void:
 
 func mouse_over_ui() -> bool:
 	var mp := ov.get_local_mouse_position()
-	for c in [build_panel, break_panel, start_screen_btn, restart_btn, armory_panel]:
+	for c in [build_panel, break_panel, start_screen_btn, restart_btn, armory_panel, cards_panel, tree_btn, end_tree_btn, end_maps_btn, maps_panel]:
 		if c.visible and Rect2(c.global_position, c.size).has_point(mp):
 			return true
 	return false
 
 
 func set_break(on: bool, time_left: float, repair_cost: int, money: int) -> void:
-	break_panel.visible = on and not armory_panel.visible
+	break_panel.visible = on and not armory_panel.visible and not cards_panel.visible
 	if not on:
 		close_build()
 		close_armory()
@@ -306,10 +339,184 @@ func coin(from: Vector2) -> void:
 
 func show_screen(which: String, won: bool = false, stats: String = "") -> void:
 	screen = which
-	end_won = won
-	end_stats = stats
+	if which == "end":
+		end_won = won
+		end_stats = stats
 	start_screen_btn.visible = which == "title"
+	tree_btn.visible = which == "title"
 	restart_btn.visible = which == "end"
+	end_tree_btn.visible = which == "end"
+	end_maps_btn.visible = which == "end"
+	maps_panel.visible = which == "maps"
+	tree_panel.visible = which == "tree"
+	if which != "play":
+		close_cards()
+
+
+# ------------------------------------------------------------------ map select
+
+func _make_maps_panel() -> void:
+	maps_panel = PanelContainer.new()
+	maps_panel.add_theme_stylebox_override("panel", _style(Color(0.05, 0.04, 0.04, 0.94), Color(1.0, 0.7, 0.25)))
+	maps_box = VBoxContainer.new()
+	maps_box.add_theme_constant_override("separation", 12)
+	maps_panel.add_child(maps_box)
+	maps_panel.visible = false
+	add_child(maps_panel)
+
+
+func open_maps() -> void:
+	for c in maps_box.get_children():
+		c.queue_free()
+	var t := Label.new()
+	t.text = "CHỌN MÀN — mỗi màn 20 đợt"
+	t.add_theme_font_size_override("font_size", 28)
+	t.add_theme_color_override("font_color", GOLD)
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	maps_box.add_child(t)
+	for i in T.MAPS.size():
+		var m: Dictionary = T.MAPS[i]
+		var locked: bool = i >= Meta.unlocked
+		var best: int = int(Meta.best.get(m.id, 0))
+		var won: int = int(Meta.wins.get(m.id, 0))
+		var info := "Kỷ lục: đợt %d/20" % best if best > 0 else "Chưa chơi"
+		if won > 0:
+			info += "  ·  Đã thắng %d lần" % won
+		var txt := "%d. %s     x%.1f Tro hồng\n%s\n%s" % [i + 1, m.name, m.shards, m.desc, info]
+		if locked:
+			txt = "%d. %s     🔒\nThắng màn %d để mở khóa." % [i + 1, m.name, i]
+		var b := _btn(txt, 18)
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.custom_minimum_size = Vector2(620, 0)
+		b.disabled = locked
+		b.pressed.connect(func(): map_chosen.emit(i))
+		maps_box.add_child(b)
+	var back := _btn("QUAY LẠI", 18)
+	back.pressed.connect(func(): show_screen("title" if not end_stats else "end", end_won, end_stats))
+	maps_box.add_child(back)
+	show_screen("maps")
+	await get_tree().process_frame
+	maps_panel.reset_size()
+	maps_panel.position = (ov.size - maps_panel.size) * 0.5
+
+
+# ------------------------------------------------------------------ permanent skill tree
+
+func _make_tree_panel() -> void:
+	tree_panel = Control.new()
+	tree_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
+	tree_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	tree_panel.visible = false
+	add_child(tree_panel)
+
+
+func open_tree(back_to: String) -> void:
+	tree_back = back_to
+	for c in tree_panel.get_children():
+		c.queue_free()
+	var vs := ov.size
+	var col_w := 360.0
+	var x0 := vs.x * 0.5 - col_w * 1.5
+	for bi in T.TREE_BRANCHES.size():
+		var hl := Label.new()
+		hl.text = T.TREE_BRANCHES[bi]
+		hl.add_theme_font_size_override("font_size", 24)
+		hl.add_theme_color_override("font_color", GOLD)
+		hl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		hl.position = Vector2(x0 + bi * col_w, 150)
+		hl.size = Vector2(col_w, 30)
+		tree_panel.add_child(hl)
+	for id in T.TREE:
+		var n: Dictionary = T.TREE[id]
+		var r: int = Meta.rank(id)
+		var mx: int = Meta.max_rank(id)
+		var pips := ""
+		for k in mx:
+			pips += "■" if k < r else "□"
+		var cost: int = Meta.next_cost(id)
+		var line2 := "TỐI ĐA" if cost < 0 else ("%d tro" % cost if Meta.req_met(id) else "Cần nhánh trên")
+		var b := _btn("%s  %s\n%s\n%s" % [n.name, pips, n.desc, line2], 14)
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		b.size = Vector2(col_w - 30, 108)
+		b.position = Vector2(x0 + n.col * col_w + 15, 190 + n.row * 122)
+		b.disabled = not Meta.can_buy(id)
+		if r >= mx:
+			b.add_theme_color_override("font_disabled_color", GOLD)
+		elif r > 0:
+			b.add_theme_color_override("font_disabled_color", PALE)
+		b.pressed.connect(func(): tree_buy.emit(id))
+		tree_panel.add_child(b)
+	tree_shards = Label.new()
+	tree_shards.text = "TRO HỒNG: %d" % Meta.shards
+	tree_shards.add_theme_font_size_override("font_size", 30)
+	tree_shards.add_theme_color_override("font_color", Color(1.0, 0.55, 0.3))
+	tree_shards.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	tree_shards.position = Vector2(0, 92)
+	tree_shards.size = Vector2(vs.x, 40)
+	tree_panel.add_child(tree_shards)
+	var back := _btn("QUAY LẠI", 20)
+	back.position = Vector2(vs.x * 0.5 - 70, vs.y - 70)
+	back.pressed.connect(func(): show_screen(tree_back, end_won, end_stats))
+	tree_panel.add_child(back)
+	show_screen("tree")
+
+
+# ------------------------------------------------------------------ night cards
+
+func _make_cards_panel() -> void:
+	cards_panel = PanelContainer.new()
+	cards_panel.add_theme_stylebox_override("panel", _style(Color(0.05, 0.04, 0.04, 0.94), Color(1.0, 0.7, 0.25)))
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 12)
+	cards_panel.add_child(vb)
+	cards_title = Label.new()
+	cards_title.add_theme_font_size_override("font_size", 26)
+	cards_title.add_theme_color_override("font_color", GOLD)
+	cards_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vb.add_child(cards_title)
+	cards_row = HBoxContainer.new()
+	cards_row.add_theme_constant_override("separation", 14)
+	cards_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	vb.add_child(cards_row)
+	cards_reroll = _btn("ĐỔI BỘ THẺ", 18)
+	cards_reroll.pressed.connect(func(): card_reroll.emit())
+	vb.add_child(cards_reroll)
+	cards_panel.visible = false
+	add_child(cards_panel)
+
+
+## ids: card ids to offer · have: id -> stacks already taken · rerolls: left this night
+func open_cards(ids: Array, have: Dictionary, rerolls: int) -> void:
+	for c in cards_row.get_children():
+		c.queue_free()
+	cards_title.text = "CHỌN MỘT NÂNG CẤP CHO ĐÊM NAY"
+	for id in ids:
+		var d: Dictionary = T.CARDS[id]
+		var n: int = have.get(id, 0)
+		var tag := "  ★ HIẾM" if d.rare else ""
+		var stack := "\n(đang có %d/%d)" % [n, d.max] if n > 0 else ""
+		var b := _btn("%s%s\n\n%s%s" % [d.name, tag, d.desc, stack], 17)
+		b.custom_minimum_size = Vector2(250, 190)
+		b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		if d.rare:
+			b.add_theme_color_override("font_color", Color(1.0, 0.8, 0.4))
+		b.pressed.connect(func(): card_pick.emit(id))
+		cards_row.add_child(b)
+	cards_reroll.visible = rerolls > 0
+	cards_reroll.text = "ĐỔI BỘ THẺ (còn %d)" % rerolls
+	cards_panel.visible = true
+	break_panel.visible = false
+	close_build()
+	close_armory()
+	await get_tree().process_frame
+	cards_panel.reset_size()
+	cards_panel.position = (ov.size - cards_panel.size) * 0.5 - Vector2(0, 40)
+
+
+func close_cards() -> void:
+	if cards_panel:
+		cards_panel.visible = false
 
 
 func _process(dt: float) -> void:
@@ -327,8 +534,16 @@ func _process(dt: float) -> void:
 	var vs := ov.size
 	start_screen_btn.reset_size()
 	start_screen_btn.position = Vector2(vs.x * 0.5 - start_screen_btn.size.x * 0.5, vs.y * 0.66)
+	tree_btn.reset_size()
+	tree_btn.position = Vector2(vs.x * 0.5 - tree_btn.size.x * 0.5, vs.y * 0.66 + 74)
 	restart_btn.reset_size()
-	restart_btn.position = Vector2(vs.x * 0.5 - restart_btn.size.x * 0.5, vs.y * 0.7)
+	end_tree_btn.reset_size()
+	end_maps_btn.reset_size()
+	var tw := restart_btn.size.x + end_tree_btn.size.x + end_maps_btn.size.x + 40
+	var bx := vs.x * 0.5 - tw * 0.5
+	restart_btn.position = Vector2(bx, vs.y * 0.74)
+	end_maps_btn.position = Vector2(bx + restart_btn.size.x + 20, vs.y * 0.74)
+	end_tree_btn.position = Vector2(end_maps_btn.position.x + end_maps_btn.size.x + 20, vs.y * 0.74)
 	ov.queue_redraw()
 
 
@@ -381,10 +596,31 @@ func _draw_overlay(c: Control) -> void:
 	if screen == "title":
 		_draw_title(c, vs)
 		return
+	if screen == "maps" or screen == "tree":
+		c.draw_rect(Rect2(Vector2.ZERO, vs), Color(0, 0, 0, 0.7))
+		if screen == "tree":
+			_txt(c, Vector2(0, 70), "CÂY KỸ NĂNG VĨNH VIỄN", 44, Color(1.0, 0.6, 0.2), HORIZONTAL_ALIGNMENT_CENTER, vs.x, 10)
+			# links between nodes
+			var col_w := 360.0
+			var x0 := vs.x * 0.5 - col_w * 1.5
+			for id in T.TREE:
+				var n: Dictionary = T.TREE[id]
+				if n.req.is_empty():
+					continue
+				var pn: Dictionary = T.TREE[n.req[0]]
+				var a := Vector2(x0 + pn.col * col_w + col_w * 0.5, 190 + pn.row * 122 + 108)
+				var b := Vector2(x0 + n.col * col_w + col_w * 0.5, 190 + n.row * 122)
+				var lit: bool = Meta.req_met(id)
+				c.draw_line(a, b, Color(1.0, 0.55, 0.2, 0.9) if lit else Color(0.35, 0.3, 0.28, 0.8), 3.0)
+		return
 	if st.is_empty():
 		return
 	# top-left: wave
-	_txt(c, Vector2(28, 52), "ĐỢT %d/%d" % [st.wave, T.WAVES.size()], 38, PALE)
+	_txt(c, Vector2(28, 52), "ĐỢT %d/%d" % [st.wave, st.get("wave_count", 20)], 38, PALE)
+	_txt(c, Vector2(30, 128), st.get("map_name", ""), 16, DIM)
+	var ccount: int = st.get("cards", 0)
+	if ccount > 0:
+		_txt(c, Vector2(30, 150), "Thẻ đêm nay: %d" % ccount, 16, Color(1.0, 0.75, 0.35))
 	_txt(c, Vector2(30, 80), st.wave_name, 20, Color(1.0, 0.6, 0.3))
 	if st.wave_total > 0:
 		_bar(c, Rect2(30, 92, 240, 8), 1.0 - float(st.wave_left) / float(st.wave_total), Color(0.85, 0.3, 0.12))
@@ -522,7 +758,7 @@ func _draw_title(c: Control, vs: Vector2) -> void:
 	_txt(c, Vector2(0, vs.y * 0.3), "EMBERWALL", 110, Color(1.0, 0.6, 0.2), HORIZONTAL_ALIGNMENT_CENTER, vs.x, 14)
 	_txt(c, Vector2(0, vs.y * 0.3 + 56), "T Ư Ờ N G   L Ử A", 30, PALE, HORIZONTAL_ALIGNMENT_CENTER, vs.x, 8)
 	var lines := [
-		"Bức tường cuối cùng. Mười đợt xác sống. Cầm cự đến bình minh.",
+		"Bức tường cuối cùng. Hai mươi đợt xác sống mỗi màn. Cầm cự đến bình minh.",
 		"",
 		"Chuột: ngắm      Chuột trái: súng máy hạng nặng      Chuột phải: súng phóng lựu",
 		"Space: đốt hào dầu      Q: pháo kích (khi thanh đầy)      R: sửa khẩn cấp đoạn tường yếu nhất",
@@ -532,6 +768,7 @@ func _draw_title(c: Control, vs: Vector2) -> void:
 	for l in lines:
 		_txt(c, Vector2(0, y), l, 20, PALE if l.begins_with("Bức") else DIM, HORIZONTAL_ALIGNMENT_CENTER, vs.x)
 		y += 32
+	_txt(c, Vector2(vs.x - 330, 50), "TRO HỒNG: %d" % Meta.shards, 26, Color(1.0, 0.55, 0.3))
 
 
 func _draw_end(c: Control, vs: Vector2) -> void:
